@@ -12,29 +12,16 @@
 // methods (FIFO, LIFO). It uses decimal arithmetic for all monetary amounts to avoid floating
 // point precision issues.
 //
-// Example usage:
-//
-//	// Parse a Beancount file
-//	tree, err := parser.ParseBytes(ctx, []byte(source))
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
-//
-//	// Create and process ledger
-//	l := ledger.New()
-//	processed, err := l.Process(ctx, tree)
-//	if err != nil {
-//	    log.Fatal(err) // cancelled, or the directives cannot be sorted
-//	}
-//	for _, diagnostic := range l.Diagnostics() {
-//	    fmt.Println(diagnostic)
-//	}
+// A tree is loaded with package ledgerload, which reads the files, applies
+// pushed tags and metadata (the loader's job, per file) and processes it.
 package ledger
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -62,10 +49,11 @@ type Ledger struct {
 	commodities map[string]bool
 	config      *sharedconfig.Config
 	// The tolerances Booking and balance assertions check against, from
-	// the config's tolerance options
+	// the config's tolerance options; Process sets them
 	tolerances tolerances
 	errors     []error
-	pads       *pads
+	// The paddings Process planned (planPads) and those applied so far
+	pads *pads
 	// Every balance assertion, passing or not, by account, currency and
 	// date, in directive order
 	balances map[balanceKey][]*ast.Balance
@@ -85,15 +73,13 @@ type Ledger struct {
 	appliedPostings int
 }
 
-// New creates a new empty ledger
+// New creates a new empty ledger, with beancount's default options until
+// Process reads the tree's.
 func New() *Ledger {
-	cfg := sharedconfig.New()
 	return &Ledger{
 		accounts:        make(map[string]*Account),
-		config:          cfg,
-		tolerances:      newTolerances(cfg.Tolerance),
+		config:          sharedconfig.New(),
 		errors:          make([]error, 0),
-		pads:            newPads(),
 		commodities:     make(map[string]bool),
 		bookedPositions: make(map[*ast.Posting][]BookedPosition),
 		booked:          make(map[*ast.Transaction]*bookedTransaction),
@@ -103,54 +89,34 @@ func New() *Ledger {
 	}
 }
 
-// GetAccountTypeFromName converts an account type name to its enum value.
-// Returns (0, false) if the name doesn't match any configured account type.
-func (l *Ledger) GetAccountTypeFromName(name string) (ast.AccountType, bool) {
-	cfg := l.config
-	if cfg == nil {
-		cfg = sharedconfig.New()
-	}
-	return cfg.GetAccountTypeFromName(name)
-}
-
 // Process processes an AST and builds the ledger state. It leaves tree as
-// it is and returns the processed tree: sorted, with pushed tags and
-// metadata applied, booked postings, Dropped transactions left out, and the
-// directives Plugins and pads add. Everything the ledger keys by directive
+// it is and returns the processed tree: sorted, with booked postings,
+// Dropped transactions left out, and the directives Plugins and pads add. Everything the ledger keys by directive
 // or posting (BookedPositions, a Diagnostic's directive) is a node of the
 // processed tree. Diagnostics, errors and warnings alike, are read from
 // Diagnostics; the error is a failure to process at all: a cancelled
-// context, or directives that cannot be sorted.
+// context. Pushed tags and metadata are the loader's to apply
+// (ast.ApplyPushPopDirectives), per file, before the tree gets here.
 func (l *Ledger) Process(ctx context.Context, tree *ast.AST) (*ast.AST, error) {
-	// Extract telemetry collector from context
 	collector := telemetry.FromContext(ctx)
 
 	prepareTimer := collector.Start("ledger.prepare_ast")
 	tree = copyTree(tree)
-	// Unbalanced pushes and pops are reported like validation errors; the
-	// ledger is still processed.
-	l.errors = append(l.errors, ast.ApplyPushPopDirectives(tree)...)
 	l.errors = append(l.errors, resolveMetadataKeys(tree)...)
-	if err := ast.SortDirectives(tree); err != nil {
-		prepareTimer.End()
-		return nil, err
-	}
+	tree.Directives.Sort()
 	prepareTimer.End()
 
 	// Parse configuration from AST options; an invalid option is reported
 	// and keeps its default while the others apply.
-	cfg, optionErrs := configFromAST(tree)
+	cfg, optionErrs := sharedconfig.ParseOptions(tree)
 	l.errors = append(l.errors, optionErrs...)
 	l.config = cfg
 	l.tolerances = newTolerances(cfg.Tolerance)
 	l.display.fixPrecisions(cfg.DisplayPrecision)
 
 	// Process directives in semantic date order.
-	processTimer := collector.StartStructured(telemetry.TimerConfig{
-		Name:  "ledger.processing",
-		Count: len(tree.Directives),
-		Unit:  "directives",
-	})
+	processTimer := collector.StartCounted("ledger.processing", len(tree.Directives), "directives")
+	defer processTimer.End()
 
 	// Count transactions, and record the source amounts' precisions before
 	// interpolation writes inferred amounts into the AST.
@@ -166,7 +132,6 @@ func (l *Ledger) Process(ctx context.Context, tree *ast.AST) (*ast.AST, error) {
 	}
 
 	if err := l.book(ctx, tree); err != nil {
-		processTimer.End()
 		return nil, err
 	}
 	l.runPlugins(ctx, tree)
@@ -175,23 +140,12 @@ func (l *Ledger) Process(ctx context.Context, tree *ast.AST) (*ast.AST, error) {
 	l.duplicateBalances = duplicateBalances(l.balances)
 	l.pads = planPads(tree.Directives, l.booked, l.tolerances.balance)
 
-	var validationTimer telemetry.Timer
-	if transactionCount > 0 {
-		validationTimer = collector.StartStructured(telemetry.TimerConfig{
-			Name:  "validation.transactions",
-			Count: transactionCount,
-			Unit:  "transactions",
-		})
-	}
+	validationTimer := collector.StartCounted("validation.transactions", transactionCount, "transactions")
 
 	for _, directive := range tree.Directives {
-		// Check for cancellation
 		select {
 		case <-ctx.Done():
-			if validationTimer != nil {
-				validationTimer.End()
-			}
-			processTimer.End()
+			validationTimer.End()
 			return nil, ctx.Err()
 		default:
 		}
@@ -199,17 +153,14 @@ func (l *Ledger) Process(ctx context.Context, tree *ast.AST) (*ast.AST, error) {
 		l.processDirective(ctx, directive)
 	}
 
-	if validationTimer != nil {
-		validationTimer.End()
-	}
-	processTimer.End()
+	validationTimer.End()
 
 	// The padding transactions join the AST at their pads' dates.
 	if len(l.pads.padding) > 0 {
 		for _, padding := range l.pads.padding {
 			tree.Directives = append(tree.Directives, padding)
 		}
-		_ = ast.SortDirectives(tree)
+		tree.Directives.Sort()
 	}
 	for _, pad := range l.pads.unusedPads() {
 		l.errors = append(l.errors, newUnusedPadWarning(pad))
@@ -219,28 +170,17 @@ func (l *Ledger) Process(ctx context.Context, tree *ast.AST) (*ast.AST, error) {
 }
 
 // copyTree returns a copy of tree that Process can work on without touching
-// tree: its own directive list, and its own copy of every directive Process
-// writes to. Pushed tags and metadata are written onto transactions, notes
-// and documents; Booking replaces a transaction's postings and fills in
-// their numbers, costs and prices. Booking only ever replaces a posting's
-// amount, cost or price, so a posting's copy shares them with the original.
+// tree: its own directive list, and its own copy of every transaction,
+// whose postings Booking replaces and whose numbers, costs and prices it
+// fills in. Booking only ever replaces a posting's amount, cost or price,
+// so a posting's copy shares them with the original. (resolveMetadataKeys
+// copies any other directive it rewrites.)
 func copyTree(tree *ast.AST) *ast.AST {
 	copied := *tree
-	copied.Directives = make(ast.Directives, len(tree.Directives))
-	for i, directive := range tree.Directives {
-		switch directive := directive.(type) {
-		case *ast.Transaction:
-			copied.Directives[i] = copyTransaction(directive)
-		case *ast.Note:
-			note := *directive
-			note.Tags = slices.Clone(directive.Tags)
-			copied.Directives[i] = &note
-		case *ast.Document:
-			document := *directive
-			document.Tags = slices.Clone(directive.Tags)
-			copied.Directives[i] = &document
-		default:
-			copied.Directives[i] = directive
+	copied.Directives = slices.Clone(tree.Directives)
+	for i, directive := range copied.Directives {
+		if txn, ok := directive.(*ast.Transaction); ok {
+			copied.Directives[i] = copyTransaction(txn)
 		}
 	}
 	return &copied
@@ -250,7 +190,6 @@ func copyTree(tree *ast.AST) *ast.AST {
 // items pointing at its own postings.
 func copyTransaction(txn *ast.Transaction) *ast.Transaction {
 	copied := *txn
-	copied.Tags = slices.Clone(txn.Tags)
 	copied.Postings = make([]*ast.Posting, len(txn.Postings))
 	postings := make(map[*ast.Posting]*ast.Posting, len(txn.Postings))
 	for i, posting := range txn.Postings {
@@ -270,13 +209,8 @@ func copyTransaction(txn *ast.Transaction) *ast.Transaction {
 }
 
 // MustProcess processes an AST and returns the processed tree, panicking
-// when processing fails or reports any diagnostic.
-// Intended for use in tests and examples where error handling is not needed.
-//
-// Example:
-//
-//	ledger := ledger.New()
-//	processed := ledger.MustProcess(context.Background(), ast)
+// when processing fails or reports any diagnostic. It is for tests and
+// examples.
 func (l *Ledger) MustProcess(ctx context.Context, tree *ast.AST) *ast.AST {
 	processed, err := l.Process(ctx, tree)
 	if err != nil {
@@ -348,10 +282,10 @@ func (l *Ledger) GetPrice(date *ast.Date, fromCurrency, toCurrency string) (deci
 
 // processDirective validates a directive, records its errors, and applies
 // its delta if validate returned one. A directive of a kind no handler
-// takes, which ast.Directive, an open interface, allows, is skipped.
+// takes is skipped.
 func (l *Ledger) processDirective(ctx context.Context, directive ast.Directive) {
-	handler := getHandler(directive.Kind())
-	if handler == nil {
+	handler, ok := handlerRegistry[directive.Kind()]
+	if !ok {
 		return
 	}
 
@@ -362,8 +296,7 @@ func (l *Ledger) processDirective(ctx context.Context, directive ast.Directive) 
 	}
 }
 
-// applyOpen applies the open delta to the ledger (mutation only)
-func (l *Ledger) applyOpen(open *ast.Open, delta *openDelta, cfg *sharedconfig.Config) {
+func (l *Ledger) applyOpen(delta *openDelta) {
 	accountName := string(delta.account)
 	if delta.reopen {
 		l.accounts[accountName].CloseDate = nil
@@ -372,9 +305,8 @@ func (l *Ledger) applyOpen(open *ast.Open, delta *openDelta, cfg *sharedconfig.C
 
 	account := &Account{
 		name:      delta.account,
-		Type:      accountTypeRoot(delta.account),
+		Type:      delta.account.Root(),
 		OpenDate:  delta.openDate,
-		metadata:  delta.metadata,
 		inventory: newInventory(),
 	}
 	// Postings made before the open keep counting, as in beancount.
@@ -386,26 +318,32 @@ func (l *Ledger) applyOpen(open *ast.Open, delta *openDelta, cfg *sharedconfig.C
 	l.accounts[accountName] = account
 }
 
-// accountTypeRoot returns the root name of an account's type, "Assets" for
-// "Assets:Checking".
-func accountTypeRoot(account ast.Account) string {
-	if idx := strings.IndexByte(string(account), ':'); idx > 0 {
-		return string(account)[:idx]
+// posted returns the account of that name, opened or only posted to. The
+// two are kept apart because validation takes an account in l.accounts as
+// opened.
+func (l *Ledger) posted(name string) (*Account, bool) {
+	if account, ok := l.accounts[name]; ok {
+		return account, true
 	}
-	return ""
+	account, ok := l.unopened[name]
+	return account, ok
 }
 
-// inventory returns what an account holds, posted to before its open too,
-// or an empty inventory for an account nothing was posted to.
-func (l *Ledger) inventory(account ast.Account) *inventory {
-	if acc, ok := l.accounts[string(account)]; ok {
-		return acc.inventory
+// allAccounts yields every account, opened or only posted to, each once, in
+// no order.
+func (l *Ledger) allAccounts() iter.Seq[*Account] {
+	return func(yield func(*Account) bool) {
+		for _, accounts := range []map[string]*Account{l.accounts, l.unopened} {
+			for _, account := range accounts {
+				if !yield(account) {
+					return
+				}
+			}
+		}
 	}
-	if acc, ok := l.unopened[string(account)]; ok {
-		return acc.inventory
-	}
-	return newInventory()
 }
+
+func byAccountName(a, b *Account) int { return cmp.Compare(a.name, b.name) }
 
 // subtree returns what an account and the accounts under it hold in a
 // currency. Like beancount's, a balance assertion sees the whole subtree:
@@ -416,15 +354,13 @@ func (l *Ledger) inventory(account ast.Account) *inventory {
 // another leave 0, not 0.00.
 func (l *Ledger) subtree(account ast.Account, currency string) decimal.Decimal {
 	prefix := string(account) + ":"
-	var names []string
-	for _, accounts := range []map[string]*Account{l.accounts, l.unopened} {
-		for name := range accounts {
-			if name == string(account) || strings.HasPrefix(name, prefix) {
-				names = append(names, name)
-			}
+	var under []*Account
+	for acc := range l.allAccounts() {
+		if acc.name == account || strings.HasPrefix(string(acc.name), prefix) {
+			under = append(under, acc)
 		}
 	}
-	slices.Sort(names)
+	slices.SortFunc(under, byAccountName)
 	// Each merged lot keeps the order it entered the inventory in. Like a
 	// key leaving a Python dict, a lot summing to zero gives up its place,
 	// and one of its key coming back enters last.
@@ -434,8 +370,8 @@ func (l *Ledger) subtree(account ast.Account, currency string) decimal.Decimal {
 	}
 	merged := make(map[lotKey]mergedLot)
 	order := 0
-	for _, name := range slices.Compact(names) {
-		for _, lot := range l.inventory(ast.Account(name)).lots[currency] {
+	for _, acc := range under {
+		for _, lot := range acc.inventory.lots[currency] {
 			m, held := merged[lot.key]
 			if !held {
 				m.order = order
@@ -456,7 +392,6 @@ func (l *Ledger) subtree(account ast.Account, currency string) decimal.Decimal {
 	return held
 }
 
-// applyClose applies the close delta to the ledger (mutation only)
 func (l *Ledger) applyClose(delta *closeDelta) {
 	if account, ok := l.accounts[delta.accountName]; ok {
 		account.CloseDate = delta.closeDate
@@ -474,13 +409,10 @@ func (l *Ledger) applyTransaction(txn *ast.Transaction, booked *bookedTransactio
 	}
 	for _, bp := range booked.postings {
 		accountName := string(bp.posting.Account)
-		account, ok := l.accounts[accountName]
+		account, ok := l.posted(accountName)
 		if !ok {
-			account, ok = l.unopened[accountName]
-			if !ok {
-				account = &Account{name: bp.posting.Account, Type: accountTypeRoot(bp.posting.Account), inventory: newInventory()}
-				l.unopened[accountName] = account
-			}
+			account = &Account{name: bp.posting.Account, Type: bp.posting.Account.Root(), inventory: newInventory()}
+			l.unopened[accountName] = account
 		}
 		for _, position := range bp.positions {
 			account.inventory.addLot(bp.commodity, position.Units, position.lotSpec())
@@ -494,7 +426,6 @@ func (l *Ledger) applyTransaction(txn *ast.Transaction, booked *bookedTransactio
 	}
 }
 
-// applyPrice adds a price to the price index (mutation only)
 func (l *Ledger) applyPrice(price *ast.Price) {
 	amount, err := ParseAmount(price.Amount)
 	if err != nil {
@@ -503,7 +434,6 @@ func (l *Ledger) applyPrice(price *ast.Price) {
 	l.prices.add(price.Date(), string(price.Commodity), price.Amount.Currency, amount)
 }
 
-// applyCommodity records a declared commodity (mutation only)
 func (l *Ledger) applyCommodity(delta *commodityDelta) {
 	l.commodities[delta.commodityID] = true
 }

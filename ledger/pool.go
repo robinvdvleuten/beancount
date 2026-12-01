@@ -24,7 +24,6 @@ func getBalanceMap() map[string]decimal.Decimal {
 
 // putBalanceMap clears and returns a balance map to the pool
 func putBalanceMap(m map[string]decimal.Decimal) {
-	// Clear the map before returning to pool
 	for k := range m {
 		delete(m, k)
 	}

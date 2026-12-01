@@ -3,7 +3,7 @@
 The ledger's handler registry keeps its current shape: each `handler` returns
 its delta as `any` from `validate` and type-asserts it in `apply`, and each
 `validate` builds its own `validator` with
-`newValidator(l.accounts, l.opened, l.config)`.
+`newValidator(l.accounts, l.opens)`.
 We don't plan to type the deltas through a generic adapter, and we don't plan
 to hold one shared validator on the `Ledger`.
 

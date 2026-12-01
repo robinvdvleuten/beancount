@@ -196,7 +196,6 @@ func TestNormalizeLotSpecForPosting(t *testing.T) {
 		name         string
 		lotSpec      *lotSpec
 		posting      *ast.Posting
-		expectError  bool
 		expectedCost decimal.Decimal
 	}{
 		{
@@ -212,7 +211,6 @@ func TestNormalizeLotSpecForPosting(t *testing.T) {
 					Amount:  &ast.Amount{Value: "1000.00", Currency: "USD"},
 				},
 			},
-			expectError:  false,
 			expectedCost: decimal.RequireFromString("100"), // 1000 / 10 = 100
 		},
 		{
@@ -228,7 +226,6 @@ func TestNormalizeLotSpecForPosting(t *testing.T) {
 					Amount:  &ast.Amount{Value: "350.00", Currency: "USD"},
 				},
 			},
-			expectError:  false,
 			expectedCost: decimal.RequireFromString("100"), // 350 / 3.5 = 100
 		},
 		{
@@ -244,23 +241,6 @@ func TestNormalizeLotSpecForPosting(t *testing.T) {
 					Amount:  &ast.Amount{Value: "100.00", Currency: "USD"},
 				},
 			},
-			expectError:  false,
-			expectedCost: decimal.RequireFromString("100.00"), // unchanged
-		},
-		{
-			name: "NoTotalCostUnchanged",
-			lotSpec: &lotSpec{
-				cost:         &decimal.Decimal{},
-				costCurrency: "USD",
-			},
-			posting: &ast.Posting{
-				Amount: &ast.Amount{Value: "10", Currency: "AAPL"},
-				Cost: &ast.Cost{
-					IsTotal: false,
-					Amount:  &ast.Amount{Value: "100.00", Currency: "USD"},
-				},
-			},
-			expectError:  false,
 			expectedCost: decimal.RequireFromString("100.00"), // unchanged
 		},
 	}
@@ -275,14 +255,7 @@ func TestNormalizeLotSpecForPosting(t *testing.T) {
 				test.lotSpec.costCurrency = test.posting.Cost.Amount.Currency
 			}
 
-			err := normalizeLotSpecForPosting(test.lotSpec, test.posting)
-
-			if test.expectError {
-				assert.Error(t, err, "Expected error for test: %s", test.name)
-				return
-			}
-
-			assert.NoError(t, err, "Expected no error for test: %s", test.name)
+			assert.True(t, normalizeLotSpecForPosting(test.lotSpec, test.posting))
 			assert.True(t, test.expectedCost.Equal(*test.lotSpec.cost),
 				"Cost mismatch for test: %s\nExpected: %s\nActual: %s",
 				test.name, test.expectedCost.String(), test.lotSpec.cost.String())

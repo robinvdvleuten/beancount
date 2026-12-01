@@ -212,7 +212,8 @@ func (s *lotSums) add(p Position) {
 // positionsBetween returns the positions postings dated within [start,
 // end] inclusive add up to, a nil bound leaving that side open, summed per
 // lot in the order the lots first appear. A posting holds the positions
-// Booking recorded for it (BookedPositions), or else its units.
+// Booking recorded for it (BookedPositions), at least one: Apply records
+// only postings that booked a position.
 func (l *Ledger) positionsBetween(postings []*accountPosting, start, end *ast.Date) []Position {
 	sums := newLotSums()
 	for _, posting := range postings {
@@ -220,21 +221,8 @@ func (l *Ledger) positionsBetween(postings []*accountPosting, start, end *ast.Da
 		if start != nil && date.Before(start.Time) || end != nil && date.After(end.Time) {
 			continue
 		}
-		amount := posting.posting.Amount
-		if amount == nil {
-			continue
-		}
-		booked := l.BookedPositions(posting.posting)
-		if len(booked) == 0 {
-			number, err := ParseAmount(amount)
-			if err != nil {
-				continue
-			}
-			sums.add(Position{Number: number, Currency: amount.Currency})
-			continue
-		}
-		for _, position := range booked {
-			sums.add(Position{Number: position.Units, Currency: amount.Currency, Cost: position.Cost})
+		for _, position := range l.BookedPositions(posting.posting) {
+			sums.add(Position{Number: position.Units, Currency: posting.posting.Amount.Currency, Cost: position.Cost})
 		}
 	}
 	return sums.positions

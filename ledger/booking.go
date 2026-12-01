@@ -146,7 +146,7 @@ func fixPrice(posting *ast.Posting) {
 	}
 	if price.Value != "" {
 		if number, err := ParseAmount(price); err == nil && number.IsNegative() {
-			posting.Price = &ast.Amount{Value: formatInferredNumber(number.Abs()), Currency: price.Currency}
+			posting.Price = &ast.Amount{Value: pydecimal.Fixed(number.Abs()), Currency: price.Currency}
 		}
 	}
 	if posting.PriceTotal && (posting.Amount == nil || posting.Amount.Value == "") {
@@ -183,16 +183,13 @@ func fixTotalCost(posting *ast.Posting) {
 }
 
 // book books txn one Currency group at a time. A nil result with errors is a
-// Dropped transaction: a date out of range, a malformed number, cost or
+// Dropped transaction: a malformed number, cost or
 // price, or postings that cannot be sorted into groups. Otherwise the errors
 // are the Dropped groups (missing numbers that cannot be interpolated, a
 // reduction that matches no lot or several), whose postings leave txn while
 // the other groups are booked, and what interpolation reports on a group it
 // still books.
 func (b *booker) book(txn *ast.Transaction) (*bookedTransaction, []error) {
-	if err := validateDateRange(txn.Date()); err != nil {
-		return nil, []error{err}
-	}
 	malformed := validateAmounts(txn)
 	malformed = append(malformed, validateCosts(txn)...)
 	malformed = append(malformed, validatePrices(txn)...)
@@ -371,7 +368,6 @@ func validateCosts(txn *ast.Transaction) []error {
 			}
 		}
 
-		// Validate the per-unit (or total cost) number if present
 		if amount := posting.Cost.Amount; amount != nil && amount.Value != "" {
 			if _, err := ParseAmount(amount); err != nil {
 				costSpec := fmt.Sprintf("{%s %s}", amount.Value, amount.Currency)
@@ -390,7 +386,6 @@ func validateCosts(txn *ast.Transaction) []error {
 			}
 		}
 
-		// Validate parseLotSpec can parse the cost
 		if _, err := parseLotSpec(posting.Cost); err != nil {
 			costSpec := "{...}"
 			if posting.Cost.Amount != nil {
@@ -399,7 +394,6 @@ func validateCosts(txn *ast.Transaction) []error {
 			errs = append(errs, newInvalidCostError(txn, posting.Account, i, costSpec, err))
 		}
 
-		// Validate cost date if present
 		if posting.Cost.Date != nil {
 			if posting.Cost.Date.IsZero() {
 				costSpec := "{...}"
@@ -411,7 +405,6 @@ func validateCosts(txn *ast.Transaction) []error {
 			}
 		}
 
-		// Validate cost label if present
 		if posting.Cost.Label != "" {
 			if strings.TrimSpace(posting.Cost.Label) == "" {
 				costSpec := "{...}"
@@ -436,7 +429,6 @@ func validatePrices(txn *ast.Transaction) []error {
 			continue // Absent or interpolated price specification
 		}
 
-		// Validate price amount
 		if _, err := ParseAmount(posting.Price); err != nil {
 			priceSpec := fmt.Sprintf("@ %s %s", posting.Price.Value, posting.Price.Currency)
 			if posting.PriceTotal {
@@ -512,12 +504,11 @@ func (b *booker) bookReductions(txn *ast.Transaction, group currencyGroup, scrat
 	return reductions, nil
 }
 
-// newBookingError classifies a failed booking: an ambiguous match (or a
-// reduction under AVERAGE, which beancount counts as one), or inventory that
-// cannot cover the reduction.
+// newBookingError reports a failed booking as the kind its bookingFailure
+// tells: an ambiguous match, or inventory that cannot cover the reduction.
 func newBookingError(txn *ast.Transaction, account ast.Account, err error) error {
-	var ambiguousErr *ambiguousBookingMatchError
-	if errors.As(err, &ambiguousErr) || errors.Is(err, errAverageUnsupported) {
+	var failure *bookingFailure
+	if errors.As(err, &failure) && failure.ambiguous {
 		return newAmbiguousBookingError(txn, account, err)
 	}
 	return newInsufficientInventoryError(txn, account, err)

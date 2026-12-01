@@ -130,30 +130,6 @@ option "booking_method" "LIFO"
 	}
 }
 
-func TestLedgerProcessPreparesRawParserAST(t *testing.T) {
-	source := `pushtag #trip
-2024-01-02 * "Seed"
-  Assets:Checking           10.00 USD
-  Equity:Opening-Balances  -10.00 USD
-poptag #trip
-2024-01-01 open Assets:Checking USD
-2024-01-01 open Equity:Opening-Balances USD
-`
-
-	tree := parser.MustParseString(context.Background(), source)
-	txn := tree.Directives[0].(*ast.Transaction)
-	assert.Equal(t, 0, len(txn.Tags))
-
-	processed := New().MustProcess(context.Background(), tree)
-
-	assert.Equal(t, "Assets:Checking", string(processed.Directives[0].(*ast.Open).Account))
-	booked := processed.Directives[2].(*ast.Transaction)
-	assert.Equal(t, []ast.Tag{"trip"}, booked.Tags)
-	// The tree as parsed is left as it is.
-	assert.Equal(t, ast.Directive(txn), tree.Directives[0])
-	assert.Equal(t, 0, len(txn.Tags))
-}
-
 // TestProcessLeavesItsInputAlone processes a tree that exercises
 // everything Process writes, and checks that the tree is the tree as parsed
 // afterwards, so the same tree processes twice with the same result.
@@ -161,14 +137,10 @@ func TestProcessLeavesItsInputAlone(t *testing.T) {
 	source := `option "booking_method" "FIFO"
 plugin "beancount.plugins.auto_accounts"
 plugin "beancount.plugins.implicit_prices"
-pushtag #trip
-pushmeta trip: "yes"
 2024-01-05 * "interpolated, split over two currencies"
   Assets:Cash   -10.00 USD
   Assets:Cash    -5.00 EUR
   Expenses:Food
-popmeta trip:
-poptag #trip
 2024-01-01 open Assets:Cash
 2024-01-01 open Expenses:Food
 2024-01-01 open Equity:Opening
@@ -667,8 +639,7 @@ func TestAccount_IsOpen(t *testing.T) {
 
 // Helper function to parse dates in tests
 func mustParseDate(s string) *ast.Date {
-	date := &ast.Date{}
-	err := date.Capture([]string{s})
+	date, err := ast.NewDate(s)
 	if err != nil {
 		panic(err)
 	}
@@ -925,57 +896,6 @@ func TestMustProcessInvalidPanics(t *testing.T) {
 	assert.Panics(t, func() {
 		ledger.MustProcess(ctx, ast)
 	})
-}
-
-func TestMustProcessMultipleCurrencies(t *testing.T) {
-	ctx := context.Background()
-
-	source := `2024-01-01 open Assets:Checking
-2024-01-01 open Assets:Savings
-2024-01-01 open Expenses:Groceries
-2024-01-15 * "Multi-currency transaction"
-  Assets:Checking     -45.60 USD
-  Assets:Savings      100.00 EUR
-  Expenses:Groceries   45.60 USD
-  Expenses:Groceries -100.00 EUR
-`
-
-	ast := parser.MustParseString(ctx, source)
-	ledger := New()
-
-	// Should process successfully with multiple currencies
-	ledger.MustProcess(ctx, ast)
-
-	// Verify both accounts exist
-	checking, ok := ledger.GetAccount("Assets:Checking")
-	assert.True(t, ok)
-	assert.True(t, checking != nil)
-
-	savings, ok := ledger.GetAccount("Assets:Savings")
-	assert.True(t, ok)
-	assert.True(t, savings != nil)
-}
-
-func TestMustProcessWithMetadata(t *testing.T) {
-	ctx := context.Background()
-
-	source := `2024-01-01 open Assets:Checking USD
-2024-01-01 open Expenses:Other USD
-2024-01-15 * "Transaction with metadata"
-  invoice: "INV-001"
-  Assets:Checking -100.00 USD
-  Expenses:Other   100.00 USD
-`
-
-	ast := parser.MustParseString(ctx, source)
-	ledger := New()
-
-	// Should process metadata without errors
-	ledger.MustProcess(ctx, ast)
-
-	checking, ok := ledger.GetAccount("Assets:Checking")
-	assert.True(t, ok)
-	assert.True(t, checking != nil)
 }
 
 func TestMustProcessEmpty(t *testing.T) {
@@ -1645,7 +1565,7 @@ func TestLedger_InterpolatedCostKeepsItsExponent(t *testing.T) {
 		if txn, ok := directive.(*ast.Transaction); ok {
 			positions := l.BookedPositions(txn.Postings[0])
 			assert.Equal(t, 1, len(positions))
-			costs = append(costs, formatInferredNumber(positions[0].Cost.Number))
+			costs = append(costs, pydecimal.Fixed(positions[0].Cost.Number))
 		}
 	}
 	assert.Equal(t, []string{"5.00", "7.50"}, costs)

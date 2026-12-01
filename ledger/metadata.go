@@ -80,7 +80,7 @@ func keepFirstMetadata(txn *ast.Transaction, account ast.Account, metadata []*as
 	for _, md := range metadata {
 		if value, ok := first[md.Key]; ok {
 			if !sameObject(value, md.Value) {
-				errs = append(errs, newInvalidMetadataError(txn, account, md.Key, md.Value, "duplicate key"))
+				errs = append(errs, newInvalidMetadataError(txn, account, md.Key, md.Value))
 			}
 			continue
 		}

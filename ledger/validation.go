@@ -1,34 +1,26 @@
 package ledger
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"slices"
 
 	"github.com/robinvdvleuten/beancount/ast"
-	sharedconfig "github.com/robinvdvleuten/beancount/config"
 	"github.com/shopspring/decimal"
 )
 
-// Validation computes directive-specific deltas without mutating ledger state.
-// Handlers apply those deltas only when validation succeeds.
+// Validation checks a booked directive and computes its delta without
+// mutating ledger state; the handlers apply the delta, errors or not.
 
-// validator provides transaction validation with read-only access to ledger state.
-// This is a separate type from Ledger to ensure validation cannot mutate state.
+// validator is a separate type from Ledger so that validation cannot mutate
+// state: it reads the opened accounts and the opens' index.
 type validator struct {
 	accounts map[string]*Account
 	opens    openIndex
-	config   *sharedconfig.Config
 }
 
-// newValidator creates a validator with a read-only view of the current ledger state
-func newValidator(accounts map[string]*Account, opens openIndex, config *sharedconfig.Config) *validator {
-	return &validator{
-		accounts: accounts,
-		opens:    opens,
-		config:   config,
-	}
+func newValidator(accounts map[string]*Account, opens openIndex) *validator {
+	return &validator{accounts: accounts, opens: opens}
 }
 
 // accountNotOpenError reports a reference to an account outside its open
@@ -42,51 +34,13 @@ func (v *validator) accountNotOpenError(d ast.Directive, account ast.Account) er
 	return newAccountNotOpenError(d, account)
 }
 
-// validateDateRange checks if a date is within the valid Beancount range (1-9999).
-// Follows official Beancount behavior which rejects year 0 and year >= 10000.
-func validateDateRange(date *ast.Date) error {
-	if date == nil {
-		return nil
-	}
-
-	year := date.Year()
-	if year < 1 || year > 9999 {
-		return fmt.Errorf("year %d is out of range", year)
-	}
-
-	return nil
-}
-
-// validateAccountsOpen checks all posting accounts are open at transaction date.
-//
-// It validates that:
-//   - Each account referenced in postings exists in the ledger
-//   - Each account is open on or before the transaction date
-//   - Each account is not closed before the transaction date
-//
-// Returns a slice of AccountNotOpenError for any accounts that fail validation.
-// An empty slice indicates all accounts are valid.
-//
-// Example:
-//
-//	v := newValidator(ledger.accounts)
-//	errs := v.validateAccountsOpen(txn)
-//	if len(errs) > 0 {
-//	    // txn references closed or non-existent accounts
-//	    for _, err := range errs {
-//	        fmt.Printf("Account error: %v\n", err)
-//	    }
-//	}
+// validateAccountsOpen reports each posting to an account that is not open
+// on the transaction's date: never opened, not opened yet, or closed before
+// it.
 func (v *validator) validateAccountsOpen(txn *ast.Transaction) []error {
 	var errs []error
 	for _, posting := range txn.Postings {
-		accountName := string(posting.Account)
-		acc, exists := v.accounts[accountName]
-		if !exists {
-			errs = append(errs, v.accountNotOpenError(txn, posting.Account))
-			continue
-		}
-		if !acc.isOpen(txn.Date()) {
+		if !v.isAccountOpen(posting.Account, txn.Date()) {
 			errs = append(errs, v.accountNotOpenError(txn, posting.Account))
 		}
 	}
@@ -95,7 +49,7 @@ func (v *validator) validateAccountsOpen(txn *ast.Transaction) []error {
 
 // validateTransaction checks a transaction that Booking kept, with only the
 // Currency groups it booked. Booking has already reported the transactions
-// and groups it dropped (a date out of range, a malformed number, cost or
+// and groups it dropped (a malformed number, cost or
 // price, postings it cannot sort into groups, missing numbers that cannot be
 // interpolated, a reduction that matches no lot or several).
 //
@@ -108,7 +62,7 @@ func (v *validator) validateAccountsOpen(txn *ast.Transaction) []error {
 // posting to an unopened or inactive account, not balancing, zero units or a negative cost at cost, or a currency its account
 // does not allow; later directives then see its effects instead of reporting
 // follow-on errors.
-func (v *validator) validateTransaction(ctx context.Context, txn *ast.Transaction, booked *bookedTransaction) ([]error, *bookedTransaction) {
+func (v *validator) validateTransaction(txn *ast.Transaction, booked *bookedTransaction) ([]error, *bookedTransaction) {
 	if booked == nil {
 		return []error{newUnbookedTransactionError(txn)}, nil
 	}
@@ -123,12 +77,9 @@ func (v *validator) validateTransaction(ctx context.Context, txn *ast.Transactio
 	return errs, booked
 }
 
-// validateBalance checks that a balance directive's date is in range and
-// its amount and tolerance parse; checkBalance checks the assertion itself.
+// validateBalance checks that a balance directive's amount and tolerance
+// parse; checkBalance checks the assertion itself.
 func (v *validator) validateBalance(balance *ast.Balance) []error {
-	if err := validateDateRange(balance.Date()); err != nil {
-		return []error{err}
-	}
 	if _, err := ParseAmount(balance.Amount); err != nil {
 		return []error{newInvalidAmountError(balance, balance.Account, balance.Amount.Value, err)}
 	}
@@ -266,112 +217,39 @@ func sameNumber(a, b *ast.Amount) bool {
 	return x.Equal(y)
 }
 
-// validatePad checks if a pad directive is valid.
-//
-// It validates that:
-//   - The main account exists and is open at the pad date
-//   - The pad account exists and is open at the pad date
-//
-// Pad directives automatically insert transactions to bring an account to a specific
-// balance determined by the next balance assertion. Both the account being padded
-// and the equity account used for padding must be open.
-//
-// Returns a slice of errors for validation failures.
-//
-// Example:
-//
-//	// Valid: 2024-01-01 pad Assets:Checking Equity:Opening-Balances
-//	v := newValidator(ledger.accounts)
-//	errs := v.validatePad(pad)
-//	if len(errs) > 0 {
-//	    // One or both accounts don't exist or are closed
-//	    for _, err := range errs {
-//	        fmt.Printf("Pad validation error: %v\n", err)
-//	    }
-//	}
+// validatePad reports each of a pad's two accounts, the padded one and the
+// one the padding comes from, that is not open on the pad's date.
 func (v *validator) validatePad(pad *ast.Pad) []error {
 	var errs []error
-
-	// 0. Validate pad date is in valid range
-	if err := validateDateRange(pad.Date()); err != nil {
-		errs = append(errs, err)
-		return errs
-	}
-
-	// 1. Validate main account is open
 	if !v.isAccountOpen(pad.Account, pad.Date()) {
 		errs = append(errs, v.accountNotOpenError(pad, pad.Account))
 	}
-
-	// 2. Validate pad account is open
 	if !v.isAccountOpen(pad.AccountPad, pad.Date()) {
 		errs = append(errs, v.accountNotOpenError(pad, pad.AccountPad))
 	}
-
 	return errs
 }
 
-// validateNote checks if a note directive is valid.
-//
-// It validates that:
-//   - The account exists and is open at the note date
-//
-// Like bean-check, any description is accepted, including an empty string.
-//
-// Note directives attach dated comments to accounts for documentation purposes.
-//
-// Returns a slice of errors for validation failures.
-//
-// Example:
-//
-//	// Valid: 2024-07-09 note Assets:Checking "Called bank about pending deposit"
-//	v := newValidator(ledger.accounts)
-//	errs := v.validateNote(note)
-//	if len(errs) > 0 {
-//	    // Account doesn't exist or is closed
-//	    for _, err := range errs {
-//	        fmt.Printf("Note validation error: %v\n", err)
-//	    }
-//	}
+// validateNote reports a note on an account not opened by its date. Like
+// bean-check, any description is accepted, including an empty string.
 func (v *validator) validateNote(note *ast.Note) []error {
-	var errs []error
-
-	// 0. Validate note date is in valid range
-	if err := validateDateRange(note.Date()); err != nil {
-		errs = append(errs, err)
-		return errs
-	}
-
-	// 1. Validate account is open
 	if !v.isAccountActiveAllowingClose(note.Account, note.Date()) {
-		errs = append(errs, v.accountNotOpenError(note, note.Account))
+		return []error{v.accountNotOpenError(note, note.Account)}
 	}
-
-	return errs
+	return nil
 }
 
-// validateDocument checks if a document directive is valid.
-//
-// Validates that the account exists and is open at the document date.
-// Document directives link external files to accounts for audit trails.
+// validateDocument reports a document on an account not opened by its date,
+// and one whose file does not exist.
 func (v *validator) validateDocument(doc *ast.Document) []error {
 	var errs []error
-
-	// 0. Validate document date is in valid range
-	if err := validateDateRange(doc.Date()); err != nil {
-		errs = append(errs, err)
-		return errs
-	}
-
-	// 1. Validate account is open
 	if !v.isAccountActiveAllowingClose(doc.Account, doc.Date()) {
 		errs = append(errs, v.accountNotOpenError(doc, doc.Account))
 	}
 
-	// 2. Validate the referenced file exists, matching beancount's
-	// verify_document_files_exist plugin. Relative paths resolve against
-	// the directory of the file declaring the directive, so an empty path
-	// names that directory and passes, as in bean-check.
+	// Like beancount's verify_document_files_exist plugin. Relative paths
+	// resolve against the directory of the file declaring the directive, so
+	// an empty path names that directory and passes, as in bean-check.
 	if _, err := os.Stat(doc.ResolvedPath()); err != nil {
 		errs = append(errs, newDocumentFileError(doc))
 	}
@@ -379,14 +257,10 @@ func (v *validator) validateDocument(doc *ast.Document) []error {
 	return errs
 }
 
-// isAccountOpen checks if an account is open at the given date
+// isAccountOpen reports whether an account is opened and open on date.
 func (v *validator) isAccountOpen(account ast.Account, date *ast.Date) bool {
-	accountName := string(account)
-	acc, ok := v.accounts[accountName]
-	if !ok {
-		return false
-	}
-	return acc.isOpen(date)
+	acc, ok := v.accounts[string(account)]
+	return ok && acc.isOpen(date)
 }
 
 // isAccountActiveAllowingClose checks that an account exists and was opened
@@ -402,37 +276,12 @@ func (v *validator) isAccountActiveAllowingClose(account ast.Account, date *ast.
 	return !acc.OpenDate.After(date.Time)
 }
 
-// validateOpen validates an open directive.
-//
-// It validates that:
-//   - Account does not already exist (duplicate open directives are errors)
-//   - Copies metadata to avoid shared AST references
-//
-// Beancount compliance: any duplicate open directive is an error. One of a
-// closed account still makes the account active again.
-//
-// Returns validation errors and openDelta for the mutations to apply.
-//
-// Example:
-//
-//	v := newValidator(ledger.accounts)
-//	errs, delta := v.validateOpen(ctx, openDirective)
-//	if len(errs) > 0 {
-//	    // Validation failed
-//	}
-func (v *validator) validateOpen(ctx context.Context, open *ast.Open) ([]error, *openDelta) {
-	var errs []error
-	accountName := string(open.Account)
-
-	// 0. Validate open date is in valid range
-	if err := validateDateRange(open.Date()); err != nil {
-		errs = append(errs, err)
-		return errs, nil
-	}
-
-	// Check if account already exists - duplicate open is always an error
-	if existing, ok := v.accounts[accountName]; ok {
-		errs = append(errs, newAccountAlreadyOpenError(open, existing.OpenDate))
+// validateOpen reports an open of an account already opened: like
+// beancount, any duplicate open is an error, and one of a closed account
+// still makes the account active again.
+func (v *validator) validateOpen(open *ast.Open) ([]error, *openDelta) {
+	if existing, ok := v.accounts[string(open.Account)]; ok {
+		errs := []error{newAccountAlreadyOpenError(open, existing.OpenDate)}
 		// Like beancount's validate_active_accounts, which adds the
 		// account of every open to its active set, a duplicate open
 		// after a close makes the account active again.
@@ -441,45 +290,14 @@ func (v *validator) validateOpen(ctx context.Context, open *ast.Open) ([]error, 
 		}
 		return errs, nil
 	}
-
-	// Copy metadata to avoid shared references with AST
-	metadataCopy := make([]*ast.Metadata, len(open.Metadata))
-	copy(metadataCopy, open.Metadata)
-
-	// Build delta with account properties (avoid allocating Inventory during validation)
-	delta := &openDelta{
-		account:  open.Account,
-		openDate: open.Date(),
-		metadata: metadataCopy,
-	}
-
-	return errs, delta
+	return nil, &openDelta{account: open.Account, openDate: open.Date()}
 }
 
-// validateClose validates a close directive.
-//
-// It validates that:
-//   - Account exists in the ledger
-//   - Account is not already closed
-//
-// Returns validation errors and closeDelta for the mutations to apply.
-//
-// Example:
-//
-//	v := newValidator(ledger.accounts)
-//	errs, delta := v.validateClose(ctx, closeDirective)
-//	if len(errs) > 0 {
-//	    // Validation failed
-//	}
-func (v *validator) validateClose(ctx context.Context, close *ast.Close) ([]error, *closeDelta) {
+// validateClose reports a close of an account never opened or already
+// closed, and returns the delta that closes an open one.
+func (v *validator) validateClose(close *ast.Close) ([]error, *closeDelta) {
 	var errs []error
 	accountName := string(close.Account)
-
-	// 0. Validate close date is in valid range
-	if err := validateDateRange(close.Date()); err != nil {
-		errs = append(errs, err)
-		return errs, nil
-	}
 
 	// Like beancount, every close of an account after its first is a
 	// duplicate, whether or not the account was open for the first; and the
@@ -499,12 +317,7 @@ func (v *validator) validateClose(ctx context.Context, close *ast.Close) ([]erro
 		return errs, nil
 	}
 
-	delta := &closeDelta{
-		accountName: accountName,
-		closeDate:   close.Date(),
-	}
-
-	return errs, delta
+	return errs, &closeDelta{accountName: accountName, closeDate: close.Date()}
 }
 
 // validateBookedCosts reports booked cost postings with zero units or a
@@ -569,24 +382,16 @@ func (v *validator) validateConstraintCurrencies(txn *ast.Transaction) []error {
 // them.
 func validatePrice(price *ast.Price) []error {
 	var errs []error
-
-	// Validate commodity is non-empty
 	if price.Commodity == "" {
 		errs = append(errs, newInvalidDirectivePriceError("price commodity cannot be empty", price))
 	}
-
-	// Validate amount is present
 	if price.Amount == nil {
 		errs = append(errs, newInvalidDirectivePriceError("price amount is required", price))
 		return errs
 	}
-
-	// Validate currency is non-empty
 	if price.Amount.Currency == "" {
 		errs = append(errs, newInvalidDirectivePriceError("price currency cannot be empty", price))
 	}
-
-	// Validate amount value is non-empty and parseable
 	if price.Amount.Value == "" {
 		errs = append(errs, newInvalidDirectivePriceError("price amount value cannot be empty", price))
 		return errs
@@ -598,23 +403,4 @@ func validatePrice(price *ast.Price) []error {
 	}
 
 	return errs
-}
-
-// validateCommodity validates a commodity directive.
-// Per Beancount spec and Parser → Validate separation:
-//   - Parser ensures: non-empty currency code (via parseIdent requirement)
-//   - Parser ensures: valid IDENT format (via lexer tokenization)
-//   - The commodity handler rejects a repeated declaration (it needs the declared commodities)
-//
-// Currently, the parser already enforces all syntactic requirements for
-// commodity directives, so validateCommodity is a pass-through.
-//
-// Reference: https://beancount.github.io/docs/beancount_language_syntax.html#commodities-currencies
-func (v *validator) validateCommodity(commodity *ast.Commodity) []error {
-	// Parser enforces:
-	// - Currency code is non-empty (parseIdent fails otherwise)
-	// - Currency code is valid IDENT (lexer validates format)
-	//
-	// No additional validation needed at this stage.
-	return nil
 }

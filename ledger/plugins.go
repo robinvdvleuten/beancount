@@ -7,13 +7,14 @@ import (
 	"strings"
 
 	"github.com/robinvdvleuten/beancount/ast"
+	"github.com/robinvdvleuten/beancount/internal/pydecimal"
 	"github.com/robinvdvleuten/beancount/telemetry"
 	"github.com/shopspring/decimal"
 )
 
 // pluginFunc is a Built-in Plugin: it rewrites the booked ledger's directives
-// before validation and returns the errors to report.
-type pluginFunc func(ctx context.Context, l *Ledger, tree *ast.AST) []error
+// before validation.
+type pluginFunc func(l *Ledger, tree *ast.AST)
 
 // pluginRegistry maps a plugin directive's module name to the Built-in
 // Plugin that reproduces it.
@@ -61,20 +62,20 @@ func (l *Ledger) runPlugins(ctx context.Context, tree *ast.AST) {
 		}
 		// Neither Built-in Plugin takes a configuration; beancount fails
 		// to apply one that is given it, an empty string included.
-		if !directive.Config.IsEmpty() || directive.Config.Raw != "" {
+		if directive.Config.Written() {
 			l.errors = append(l.errors, newPluginConfigError(directive))
 			continue
 		}
 
 		timer := telemetry.FromContext(ctx).Start("ledger.plugin " + name)
-		l.errors = append(l.errors, plugin(ctx, l, tree)...)
+		plugin(l, tree)
 		timer.End()
 	}
 }
 
 // autoAccounts is beancount.plugins.auto_accounts: it opens every account a
 // directive uses without an open directive, dated at its first use.
-func autoAccounts(ctx context.Context, l *Ledger, tree *ast.AST) []error {
+func autoAccounts(_ *Ledger, tree *ast.AST) {
 	opened := make(map[ast.Account]bool)
 	for _, directive := range tree.Directives {
 		if open, ok := directive.(*ast.Open); ok {
@@ -101,9 +102,8 @@ func autoAccounts(ctx context.Context, l *Ledger, tree *ast.AST) []error {
 		// sort is stable: one whose line equals a written open's comes
 		// first.
 		tree.Directives = append(inserted, tree.Directives...)
-		_ = ast.SortDirectives(tree)
+		tree.Directives.Sort()
 	}
-	return nil
 }
 
 // implicitPricesMeta marks a price inserted by implicit_prices, as
@@ -115,7 +115,7 @@ const implicitPricesMeta = "__implicit_prices__"
 // every position a posting books at cost without reducing a lot, which
 // Booking's record tells (BookedPosition.Reduced). A price repeating
 // another's date, commodity and amount is inserted once.
-func implicitPrices(ctx context.Context, l *Ledger, tree *ast.AST) []error {
+func implicitPrices(l *Ledger, tree *ast.AST) {
 	type priceKey struct {
 		date      string
 		commodity string
@@ -157,14 +157,13 @@ func implicitPrices(ctx context.Context, l *Ledger, tree *ast.AST) []error {
 		}
 	}
 	tree.Directives = directives
-	return nil
 }
 
 // newImplicitPrice builds the price implicit_prices inserts for a posting.
 // Like beancount, its number keeps the exponent it has (a stated 5.0 stays
 // 5.0), which the display context and conversions at that price inherit.
 func newImplicitPrice(txn *ast.Transaction, posting *ast.Posting, number decimal.Decimal, currency, source string) *ast.Price {
-	price := ast.NewPrice(txn.Date(), posting.Amount.Currency, ast.NewAmount(formatInferredNumber(number), currency))
+	price := ast.NewPrice(txn.Date(), posting.Amount.Currency, ast.NewAmount(pydecimal.Fixed(number), currency))
 	price.Metadata = []*ast.Metadata{ast.NewMetadata(implicitPricesMeta, source)}
 	price.SetPosition(txn.Position())
 	return price

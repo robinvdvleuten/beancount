@@ -59,7 +59,7 @@ func TestCalculateWeightsCompoundCost(t *testing.T) {
 
 	lotSpec, err := parseLotSpec(txn.Postings[0].Cost)
 	assert.NoError(t, err)
-	assert.NoError(t, normalizeLotSpecForPosting(lotSpec, txn.Postings[0]))
+	assert.True(t, normalizeLotSpecForPosting(lotSpec, txn.Postings[0]))
 	assert.Equal(t, "503.115", lotSpec.cost.String())
 }
 

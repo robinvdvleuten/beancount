@@ -34,10 +34,6 @@ type pads struct {
 	padding  []*ast.Transaction // the paddings applied so far, in order
 }
 
-func newPads() *pads {
-	return &pads{planned: map[*ast.Pad][]*ast.Transaction{}, costErrs: map[*ast.Balance][]error{}}
-}
-
 // paddedAccount is an account with a pad as the plan follows it: what its
 // subtree holds, its latest pad, and the currencies an assertion has
 // reached since that pad.
@@ -50,7 +46,7 @@ type paddedAccount struct {
 // planPads decides the paddings of the booked directives, given each
 // applied transaction's booking and a balance assertion's tolerance.
 func planPads(directives []ast.Directive, booked map[*ast.Transaction]*bookedTransaction, tolerance func(*ast.Balance) (decimal.Decimal, error)) *pads {
-	p := newPads()
+	p := &pads{planned: map[*ast.Pad][]*ast.Transaction{}, costErrs: map[*ast.Balance][]error{}}
 	accounts := map[string]*paddedAccount{}
 	for _, directive := range directives {
 		if pad, ok := directive.(*ast.Pad); ok {
@@ -120,7 +116,7 @@ func planPads(directives []ast.Directive, booked map[*ast.Transaction]*bookedTra
 				}
 				// Like beancount, the padding is the difference as the
 				// subtraction leaves it, with its own exponent.
-				padding := createPaddingTransaction(account.active, d, formatInferredNumber(difference))
+				padding := createPaddingTransaction(account.active, d, pydecimal.Fixed(difference))
 				p.planned[account.active] = append(p.planned[account.active], padding)
 				account.held.addLot(currency, difference, nil)
 			}
@@ -173,7 +169,7 @@ func createPaddingTransaction(pad *ast.Pad, balance *ast.Balance, difference str
 	// written: 01 is 1, and +5.00 is 5.00.
 	asserted := balance.Amount.Value
 	if number, err := ParseAmount(balance.Amount); err == nil {
-		asserted = formatInferredNumber(number)
+		asserted = pydecimal.Fixed(number)
 	}
 	narration.WriteString(asserted)
 	narration.WriteString(" ")

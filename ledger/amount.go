@@ -15,7 +15,6 @@ func ParseAmount(amount *ast.Amount) (decimal.Decimal, error) {
 		return decimal.Zero, fmt.Errorf("amount is nil")
 	}
 
-	// Plain number - parse directly
 	d, err := decimal.NewFromString(amount.Value)
 	if err != nil {
 		return decimal.Zero, fmt.Errorf("invalid amount value %q: %w", amount.Value, err)
@@ -33,14 +32,6 @@ func mustParseAmount(amount *ast.Amount) decimal.Decimal {
 		panic(err)
 	}
 	return d
-}
-
-// formatInferredNumber renders a number Processing writes into the AST
-// (an interpolated amount, an implicit price) preserving its decimal scale
-// (decimal.String trims trailing zeros, so a -4.50 residual would otherwise
-// display as -4.5, diverging from official beancount).
-func formatInferredNumber(d decimal.Decimal) string {
-	return d.StringFixed(max(-d.Exponent(), 0))
 }
 
 // amountEqual checks if two amounts are equal within tolerance

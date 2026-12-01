@@ -36,7 +36,7 @@ func (ls *lotSpec) String() string {
 	parts := make([]string, 0, 3)
 
 	if ls.cost != nil {
-		parts = append(parts, fmt.Sprintf("%s %s", formatInferredNumber(*ls.cost), ls.costCurrency))
+		parts = append(parts, fmt.Sprintf("%s %s", pydecimal.Fixed(*ls.cost), ls.costCurrency))
 	}
 
 	if ls.date != nil {
@@ -99,9 +99,9 @@ type lot struct {
 // String returns a string representation of the lot
 func (l *lot) String() string {
 	if l.spec == nil || l.spec.isEmpty() {
-		return fmt.Sprintf("%s %s", formatInferredNumber(l.amount), l.commodity)
+		return fmt.Sprintf("%s %s", pydecimal.Fixed(l.amount), l.commodity)
 	}
-	return fmt.Sprintf("%s %s %s", formatInferredNumber(l.amount), l.commodity, l.spec.String())
+	return fmt.Sprintf("%s %s %s", pydecimal.Fixed(l.amount), l.commodity, l.spec.String())
 }
 
 // sortKey is the lot's Position.sortkey.
@@ -141,54 +141,32 @@ func parseLotSpec(cost *ast.Cost) (*lotSpec, error) {
 	return spec, nil
 }
 
-// normalizeLotSpecForPosting converts total cost {{}} to per-unit cost for inventory operations.
-// This is called during applyTransaction to ensure inventory uses correct per-unit costs.
-func normalizeLotSpecForPosting(lotSpec *lotSpec, posting *ast.Posting) error {
-	if lotSpec == nil || lotSpec.cost == nil {
-		return nil
+// normalizeLotSpecForPosting makes the cost of a posting's lot spec per
+// unit: a total cost ({{...}}) or a compound's total spread over the units.
+// It reports false for a cost that cannot be spread, on units that are
+// missing, malformed or zero, or with a compound total left out;
+// validateCosts reports the ones that drop a transaction.
+func normalizeLotSpecForPosting(spec *lotSpec, posting *ast.Posting) bool {
+	cost := posting.Cost
+	if spec == nil || spec.cost == nil || cost == nil || !cost.IsTotal && cost.Total == nil {
+		return true
 	}
-
-	// Check if this posting has total cost syntax
-	if posting.Cost != nil && posting.Cost.IsTotal {
-		// Convert total cost to per-unit cost for inventory operations
-		if posting.Amount == nil {
-			return fmt.Errorf("total cost requires a quantity")
-		}
-
-		quantity, err := ParseAmount(posting.Amount)
-		if err != nil {
-			return fmt.Errorf("invalid quantity: %w", err)
-		}
-
-		if quantity.IsZero() {
-			return fmt.Errorf("cannot use total cost with zero quantity")
-		}
-
-		// The per-unit cost is the total over the quantity, with the
-		// per-unit part beancount's grammar gives total braces, ZERO,
-		// counted: that is what sets the quotient's exponent.
-		perUnitCost := compoundCostNumber(pydecimal.Zero, *lotSpec.cost, quantity)
-		lotSpec.cost = &perUnitCost
-	} else if posting.Cost != nil && posting.Cost.Total != nil {
-		if posting.Amount == nil {
-			return fmt.Errorf("compound cost requires a quantity")
-		}
-		quantity, err := ParseAmount(posting.Amount)
-		if err != nil {
-			return fmt.Errorf("invalid quantity: %w", err)
-		}
-		if quantity.IsZero() {
-			return fmt.Errorf("cannot use compound cost with zero quantity")
-		}
-		total, err := ParseAmount(posting.Cost.Total)
-		if err != nil {
-			return fmt.Errorf("invalid compound total: %w", err)
-		}
-		perUnitCost := compoundCostNumber(*lotSpec.cost, total, quantity)
-		lotSpec.cost = &perUnitCost
+	units, err := ParseAmount(posting.Amount)
+	if err != nil || units.IsZero() {
+		return false
 	}
-
-	return nil
+	// Total braces have the per-unit part beancount's grammar gives them,
+	// ZERO, which counts: it is what sets the quotient's exponent.
+	perUnit, total := pydecimal.Zero, *spec.cost
+	if !cost.IsTotal {
+		perUnit = *spec.cost
+		if total, err = ParseAmount(cost.Total); err != nil {
+			return false
+		}
+	}
+	number := compoundCostNumber(perUnit, total, units)
+	spec.cost = &number
+	return true
 }
 
 // compoundCostNumber is the per-unit cost of a compound cost on units, as
@@ -201,16 +179,14 @@ func compoundCostNumber(perUnit, total, units decimal.Decimal) decimal.Decimal {
 // postingLotSpec returns the lot spec a posting's cost names, per unit: its
 // cost number, a total cost ({{...}}) spread over the units, or a compound
 // cost's per-unit part plus its total spread over the units. It is nil
-// without a cost.
-func postingLotSpec(posting *ast.Posting) (*lotSpec, error) {
+// without a cost, and ok is false for a cost that has no per-unit number
+// to give (parseLotSpec, normalizeLotSpecForPosting).
+func postingLotSpec(posting *ast.Posting) (spec *lotSpec, ok bool) {
 	spec, err := parseLotSpec(posting.Cost)
-	if err != nil {
-		return nil, err
+	if err != nil || !normalizeLotSpecForPosting(spec, posting) {
+		return nil, false
 	}
-	if err := normalizeLotSpecForPosting(spec, posting); err != nil {
-		return nil, err
-	}
-	return spec, nil
+	return spec, true
 }
 
 // perUnitCost returns the per-unit cost of a posting's cost spec
@@ -218,8 +194,8 @@ func postingLotSpec(posting *ast.Posting) (*lotSpec, error) {
 // lot, and what validation checks for a negative cost. ok is false when the
 // posting states no cost number.
 func perUnitCost(posting *ast.Posting) (number decimal.Decimal, currency string, ok bool) {
-	spec, err := postingLotSpec(posting)
-	if err != nil || spec == nil || spec.cost == nil {
+	spec, ok := postingLotSpec(posting)
+	if !ok || spec == nil || spec.cost == nil {
 		return decimal.Zero, "", false
 	}
 	return *spec.cost, spec.costCurrency, true

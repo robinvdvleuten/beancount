@@ -85,48 +85,24 @@ type reductionPlan struct {
 	reductions []lotReduction
 }
 
-// The errors of a reduction Booking cannot book, in beancount's words. Each
-// quotes the reducing posting (reducingPosting) and renders the lots it
+// bookingFailure is a reduction Booking cannot book, in beancount's words.
+// It quotes the reducing posting (reducingPosting) and renders the lots it
 // names when it fails, so booking later directives into the same lots does
 // not change its text.
-
-// ambiguousBookingMatchError reports a STRICT reduction that matches several
-// lots it does not reduce in full, listing them.
-type ambiguousBookingMatchError struct {
-	posting string
-	matches []string
+type bookingFailure struct {
+	message string
+	// ambiguous marks what beancount reports as an ambiguous match: a
+	// STRICT reduction that matches several lots it does not reduce in
+	// full, and any reduction under AVERAGE. Every other failure is
+	// inventory that cannot cover the reduction.
+	ambiguous bool
 }
 
-func (e *ambiguousBookingMatchError) Error() string {
-	return fmt.Sprintf("Ambiguous matches for \"%s\": %s", e.posting, strings.Join(e.matches, ", "))
-}
-
-// notEnoughLotsError reports a reduction larger than the lots it matches,
-// listing them.
-type notEnoughLotsError struct {
-	posting string
-	matches []string
-}
-
-func (e *notEnoughLotsError) Error() string {
-	return fmt.Sprintf("Not enough lots to reduce \"%s\": %s", e.posting, strings.Join(e.matches, ", "))
-}
-
-// noPositionMatchesError reports a reduction whose cost spec matches no lot,
-// with the account's inventory. beancount quotes the posting's Python repr
-// where we quote reducingPosting (KNOWN_GAPS.md).
-type noPositionMatchesError struct {
-	posting string
-	balance string
-}
-
-func (e *noPositionMatchesError) Error() string {
-	return fmt.Sprintf("No position matches \"%s\" against balance %s", e.posting, e.balance)
-}
+func (e *bookingFailure) Error() string { return e.message }
 
 // errNotEnoughLots and errAmbiguousMatches mark a reduction the matched lots
-// cannot cover, and a STRICT one they cannot settle; book reports them as a
-// notEnoughLotsError and an ambiguousBookingMatchError.
+// cannot cover, and a STRICT one they cannot settle; book words them, with
+// the posting and the lots.
 var (
 	errNotEnoughLots    = errors.New("not enough lots")
 	errAmbiguousMatches = errors.New("ambiguous matches")
@@ -256,7 +232,6 @@ func (inv *inventory) clone() *inventory {
 // lot at 100 USD leaves it at 100.00 USD, which a later reduction books at
 // (a booked reduction adds the lot's own cost back, so it changes nothing).
 func (inv *inventory) addLot(commodity string, amount decimal.Decimal, spec *lotSpec) bool {
-	// Find existing lot with matching spec
 	key := spec.key()
 	if i, ok := inv.index[commodity][key]; ok {
 		lot := inv.lots[commodity][i]
@@ -327,8 +302,8 @@ func (inv *inventory) book(posting *ast.Posting, method bookingMethod) (position
 			lots = append(lots, lot)
 		}
 	}
-	spec, err := postingLotSpec(posting)
-	if err != nil {
+	spec, ok := postingLotSpec(posting)
+	if !ok {
 		return nil, false, nil // A malformed cost drops its transaction before Booking
 	}
 
@@ -340,18 +315,20 @@ func (inv *inventory) book(posting *ast.Posting, method bookingMethod) (position
 			matches = append(matches, lot)
 		}
 	}
+	// beancount quotes the posting's Python repr in the first of these,
+	// where we quote reducingPosting (KNOWN_GAPS.md).
 	if len(matches) == 0 {
-		return nil, false, &noPositionMatchesError{posting: reducingPosting(posting, units), balance: inv.String()}
+		return nil, false, &bookingFailure{message: fmt.Sprintf("No position matches \"%s\" against balance %s", reducingPosting(posting, units), inv.String())}
 	}
 
 	plan, err := planReduction(commodity, matches, units, method)
 	switch {
 	case errors.Is(err, errNotEnoughLots):
-		return nil, false, &notEnoughLotsError{posting: reducingPosting(posting, units), matches: lotStrings(matches)}
+		return nil, false, &bookingFailure{message: fmt.Sprintf("Not enough lots to reduce \"%s\": %s", reducingPosting(posting, units), strings.Join(lotStrings(matches), ", "))}
 	case errors.Is(err, errAmbiguousMatches):
-		return nil, false, &ambiguousBookingMatchError{posting: reducingPosting(posting, units), matches: lotStrings(matches)}
+		return nil, false, &bookingFailure{ambiguous: true, message: fmt.Sprintf("Ambiguous matches for \"%s\": %s", reducingPosting(posting, units), strings.Join(lotStrings(matches), ", "))}
 	case err != nil:
-		return nil, false, err
+		return nil, false, &bookingFailure{ambiguous: true, message: err.Error()} // errAverageUnsupported
 	}
 
 	booked := make([]BookedPosition, 0, len(plan.reductions))
@@ -412,8 +389,8 @@ func (inv *inventory) augment(posting *ast.Posting, date *ast.Date) []BookedPosi
 		if !posting.Cost.HasNumber() {
 			return nil
 		}
-		spec, err := postingLotSpec(posting)
-		if err != nil {
+		spec, ok := postingLotSpec(posting)
+		if !ok {
 			return nil
 		}
 		// Known gap (KNOWN_GAPS.md): parseLotSpec reads a merge cost {*}

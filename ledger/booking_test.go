@@ -646,15 +646,14 @@ func TestTransactionAddedAfterBookingIsReportedAndNotApplied(t *testing.T) {
 	// result: it is reported, naming it, and left out of the balances.
 	const name = "test.add_transaction"
 	var added *ast.Transaction
-	pluginRegistry[name] = func(ctx context.Context, l *Ledger, tree *ast.AST) []error {
+	pluginRegistry[name] = func(_ *Ledger, tree *ast.AST) {
 		date, _ := ast.NewDate("2020-01-02")
 		added = ast.NewTransaction(date, "added by a plugin", ast.WithPostings(
 			ast.NewPosting("Assets:Cash", ast.WithAmount("10", "USD")),
 			ast.NewPosting("Equity:Open", ast.WithAmount("-10", "USD")),
 		))
 		tree.Directives = append(tree.Directives, added)
-		_ = ast.SortDirectives(tree)
-		return nil
+		tree.Directives.Sort()
 	}
 	t.Cleanup(func() { delete(pluginRegistry, name) })
 

@@ -57,7 +57,6 @@ func interpolate(txn *ast.Transaction, group currencyGroup, reductions map[*ast.
 	var errs []error
 	pc := classifyPostings(group.postings)
 
-	// Calculate weights for postings with amounts
 	var allWeights []weightSet
 	weightsOf := make(map[*ast.Posting]weightSet)
 	// Positions that reductions with an amount-less cost spec booked, one
@@ -118,7 +117,6 @@ func interpolate(txn *ast.Transaction, group currencyGroup, reductions map[*ast.
 			fmt.Sprintf("Too many missing numbers for currency group '%s'", group.currency))}
 	}
 
-	// Balance the weights
 	balance := balanceWeights(allWeights)
 	defer putBalanceMap(balance)
 	// weigh adds the weight a completed posting takes, and keeps it, so
@@ -156,7 +154,7 @@ func interpolate(txn *ast.Transaction, group currencyGroup, reductions map[*ast.
 		for _, currency := range residualCurrencies(allWeights, balance) {
 			needed := specTolerances.round(currency, balance[currency].Neg())
 			autoAmounts = append(autoAmounts, &ast.Amount{
-				Value:    formatInferredNumber(needed),
+				Value:    pydecimal.Fixed(needed),
 				Currency: currency,
 			})
 			weigh(autoPosting, needed, currency)
@@ -204,7 +202,7 @@ func interpolate(txn *ast.Transaction, group currencyGroup, reductions map[*ast.
 		}
 		needed = specTolerances.round(currency, needed)
 		amounts[posting] = &ast.Amount{
-			Value:    formatInferredNumber(needed),
+			Value:    pydecimal.Fixed(needed),
 			Currency: currency,
 		}
 		switch {
@@ -309,24 +307,24 @@ func interpolate(txn *ast.Transaction, group currencyGroup, reductions map[*ast.
 			// {5 # USD}: the total is what the per-unit part leaves.
 			per, _ := ParseAmount(cost.Amount)
 			total := pydecimal.Sub(needed, pydecimal.Mul(per, amount))
-			inferred.Total = &ast.Amount{Value: formatInferredNumber(total), Currency: currency}
+			inferred.Total = &ast.Amount{Value: pydecimal.Fixed(total), Currency: currency}
 			perUnit = compoundCostNumber(per, total, amount)
 		case cost.Total != nil:
 			// {# 5 USD}: the per-unit number is what the total leaves.
 			total, _ := ParseAmount(cost.Total)
 			per := pydecimal.Quo(pydecimal.Sub(needed, total), amount)
-			inferred.Amount = &ast.Amount{Value: formatInferredNumber(per), Currency: currency}
+			inferred.Amount = &ast.Amount{Value: pydecimal.Fixed(per), Currency: currency}
 			perUnit = compoundCostNumber(per, total, amount)
 		case cost.IsTotal:
 			// {{USD}} completes its total, beancount's number_total,
 			// which is the weight less the per-unit part total braces
 			// have, ZERO: that is what sets the exponent.
 			total := pydecimal.Sub(needed, pydecimal.Mul(pydecimal.Zero, amount))
-			inferred.Amount = &ast.Amount{Value: formatInferredNumber(total), Currency: currency}
+			inferred.Amount = &ast.Amount{Value: pydecimal.Fixed(total), Currency: currency}
 			perUnit = compoundCostNumber(pydecimal.Zero, total, amount)
 		default:
 			perUnit = pydecimal.Quo(needed, amount)
-			inferred.Amount = &ast.Amount{Value: formatInferredNumber(perUnit), Currency: currency}
+			inferred.Amount = &ast.Amount{Value: pydecimal.Fixed(perUnit), Currency: currency}
 		}
 		costs[posting] = &inferred
 		weigh(posting, pydecimal.Mul(amount, perUnit), currency)
@@ -344,7 +342,7 @@ func interpolate(txn *ast.Transaction, group currencyGroup, reductions map[*ast.
 			stated = append(stated, posting)
 		}
 	}
-	bookedTolerances := specTolerances.tolerances.booked(stated, costs, reducedPositions)
+	bookedTolerances := specTolerances.booked(stated, costs, reducedPositions)
 	// The booked weights sum in posting order, as beancount's balance check
 	// sums its booked postings: rounded to 28 digits at each step, so that
 	// the dust an interpolated posting leaves is dropped by a larger weight
@@ -454,14 +452,7 @@ func leavesNumberOut(posting *ast.Posting) bool {
 	if posting.Price != nil && posting.Price.Value == "" {
 		return true
 	}
-	cost := posting.Cost
-	if cost == nil {
-		return false
-	}
-	if cost.Amount == nil || cost.Amount.Value == "" {
-		// {}, {USD}, {2020-01-01} and {# 5 USD} leave the per-unit number
-		// out; {{}} and its kind are per-unit costs without one too.
-		return true
-	}
-	return cost.Total != nil && cost.Total.Value == ""
+	// {}, {USD}, {2020-01-01} and {# 5 USD} leave the per-unit number out;
+	// {{}} and its kind are per-unit costs without one too.
+	return posting.Cost != nil && missingCostNumbers(posting.Cost) > 0
 }

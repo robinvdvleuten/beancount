@@ -6,6 +6,7 @@ import (
 	"github.com/alecthomas/assert/v2"
 	"github.com/robinvdvleuten/beancount/ast"
 	sharedconfig "github.com/robinvdvleuten/beancount/config"
+	"github.com/robinvdvleuten/beancount/internal/pydecimal"
 	"github.com/shopspring/decimal"
 )
 
@@ -409,15 +410,15 @@ func TestRoundInterpolated(t *testing.T) {
 		"0.33333": "-6.666666666",
 	} {
 		spec := newTolerances(toleranceOptions(withMultiplier(multiplier))).spec(postings)
-		assert.Equal(t, want, formatInferredNumber(spec.round("USD", number)), multiplier)
+		assert.Equal(t, want, pydecimal.Fixed(spec.round("USD", number)), multiplier)
 	}
 
 	// Without a stated fractional amount or default there is nothing to
 	// round to; a configured default gives a step even for whole numbers.
 	spec := newTolerances(toleranceOptions(nil)).spec(postings)
-	assert.Equal(t, "-6.666666666", formatInferredNumber(spec.round("EUR", number)))
+	assert.Equal(t, "-6.666666666", pydecimal.Fixed(spec.round("EUR", number)))
 	spec = newTolerances(toleranceOptions(withDefault("EUR", "0.005"))).spec(postings)
-	assert.Equal(t, "-6.67", formatInferredNumber(spec.round("EUR", number)))
+	assert.Equal(t, "-6.67", pydecimal.Fixed(spec.round("EUR", number)))
 }
 
 // TestBalanceAssertionTolerance pins a balance assertion's tolerance to

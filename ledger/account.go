@@ -27,7 +27,6 @@ type Account struct {
 	Type      string // Account type root name (e.g., "Assets", "Vermoegen")
 	OpenDate  *ast.Date
 	CloseDate *ast.Date
-	metadata  []*ast.Metadata
 	inventory *inventory        // Lots held, with their cost basis
 	postings  []*accountPosting // Transaction history in chronological order
 }

@@ -1,7 +1,6 @@
 package ledger
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -16,6 +15,8 @@ import (
 // Plugins or validating. Every kind shares this shape, so the CLI and the
 // web API render them without knowing the kind. Its text starts with the
 // Error line, path:line: (or the date when there is no source position).
+// Every one is fatal, like bean-check's: it declares no severity, which
+// diagnostic.SeverityOf reads as an error.
 type Diagnostic struct {
 	kind      string
 	message   string
@@ -70,25 +71,6 @@ func (e *Diagnostic) GetDirective() ast.Directive { return e.directive }
 
 // GetAccount returns the account the error is about, or "".
 func (e *Diagnostic) GetAccount() ast.Account { return e.account }
-
-// Severity is fatal for every ledger error, like bean-check's.
-func (e *Diagnostic) Severity() diagnostic.Severity { return diagnostic.SeverityError }
-
-// MarshalJSON renders the error for the web API.
-func (e *Diagnostic) MarshalJSON() ([]byte, error) {
-	data := map[string]any{
-		"type":     e.kind,
-		"message":  e.Error(),
-		"position": e.pos,
-	}
-	if e.account != "" {
-		data["account"] = string(e.account)
-	}
-	if e.date != nil {
-		data["date"] = e.date.String()
-	}
-	return json.Marshal(data)
-}
 
 // location returns path:line, or the date when there is no source position.
 func (e *Diagnostic) location() string {
@@ -255,28 +237,21 @@ func newInvalidPriceError(txn *ast.Transaction, account ast.Account, postingInde
 		"Invalid price specification%s: %s: %v", postingInfo(postingIndex, account), priceSpec, err)
 }
 
-// postingInfo names a posting by its number and account, or nothing when the
-// index is unknown.
+// postingInfo names a posting by its number and account.
 func postingInfo(postingIndex int, account ast.Account) string {
-	if postingIndex < 0 {
-		return ""
-	}
 	return fmt.Sprintf(" (Posting #%d: %s)", postingIndex+1, account)
 }
 
-// newInvalidMetadataError creates an error for invalid metadata, on a
-// directive or, with an account, on one of its postings.
-func newInvalidMetadataError(directive ast.Directive, account ast.Account, key string, value *ast.MetadataValue, reason string) *Diagnostic {
+// newInvalidMetadataError creates an error for a metadata key repeated with
+// another value, on a directive or, with an account, on one of its
+// postings.
+func newInvalidMetadataError(directive ast.Directive, account ast.Account, key string, value *ast.MetadataValue) *Diagnostic {
 	accountInfo := ""
 	if account != "" {
 		accountInfo = fmt.Sprintf(" (account %s)", account)
 	}
-	valueStr := ""
-	if value != nil {
-		valueStr = value.String()
-	}
 	return newError("InvalidMetadataError", directive, account,
-		"Invalid metadata%s: key=%q, value=%q: %s", accountInfo, key, valueStr, reason)
+		"Invalid metadata%s: key=%q, value=%q: duplicate key", accountInfo, key, value.String())
 }
 
 // newInsufficientInventoryError creates an error for a reduction the

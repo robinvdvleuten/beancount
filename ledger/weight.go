@@ -26,7 +26,6 @@ func calculateWeights(posting *ast.Posting) (weightSet, error) {
 		return weightSet{}, nil
 	}
 
-	// Parse the main amount
 	amount, err := ParseAmount(posting.Amount)
 	if err != nil {
 		return nil, err

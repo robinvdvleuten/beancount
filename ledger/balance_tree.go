@@ -90,24 +90,7 @@ type BalanceNode struct {
 // The tree is organized with account types as virtual root nodes. Balances are
 // aggregated bottom-up so parent nodes include the sum of all their descendants.
 func (l *Ledger) GetBalanceTree(types []ast.AccountType, startDate, endDate *ast.Date, valuation Valuation, closed bool) (*BalanceTree, error) {
-	// Like beancount, a posting to an account never opened is reported and
-	// still applied, so the account counts too, or the tree would not sum
-	// to zero.
-	accounts := make(map[string]*Account, len(l.accounts)+len(l.unopened))
-	maps.Copy(accounts, l.accounts)
-	maps.Copy(accounts, l.unopened)
-	return l.newBalanceTree(accounts, l.config, types, startDate, endDate, valuation, closed)
-}
-
-// unrealizedGainsLeaf is the leaf, under the equity root, of the account
-// Closed balances hold Unrealized gains in. Like fava's, it is fixed:
-// beancount has no option naming it.
-const unrealizedGainsLeaf = "Earnings:Unrealized"
-
-// newBalanceTree builds the balance tree GetBalanceTree returns from the
-// accounts, with the account-type roots cfg names.
-func (l *Ledger) newBalanceTree(accounts map[string]*Account, cfg *sharedconfig.Config, types []ast.AccountType, startDate, endDate *ast.Date, valuation Valuation, closed bool) (*BalanceTree, error) {
-	// Validate date range
+	cfg := l.config
 	if startDate != nil && endDate != nil && startDate.After(endDate.Time) {
 		return nil, fmt.Errorf("startDate %s is after endDate %s", startDate.String(), endDate.String())
 	}
@@ -125,23 +108,26 @@ func (l *Ledger) newBalanceTree(accounts map[string]*Account, cfg *sharedconfig.
 		valuationDate = today()
 	}
 
-	// Build type filter from enum to configured names
-	typeFilter := make(map[string]bool)
-	for _, t := range types {
-		typeFilter[cfg.ToAccountTypeName(t)] = true
+	// The roots the tree shows, in beancount's order: those of types, or
+	// every account type's.
+	var roots []string
+	for _, t := range sharedconfig.AccountTypes {
+		if len(types) == 0 || slices.Contains(types, t) {
+			roots = append(roots, cfg.ToAccountTypeName(t))
+		}
 	}
 
-	// Collect all accounts with their balances
 	var entries []balanceTreeEntry
 	var closing *closingBalances
 	if closed {
 		closing = newClosingBalances(cfg, endDate)
 	}
-	// In account order, so that the closing sums, rounded to 28 digits,
-	// come out the same every time.
-	for _, name := range slices.Sorted(maps.Keys(accounts)) {
-		account := accounts[name]
-		included := len(typeFilter) == 0 || typeFilter[account.Type]
+	// Like beancount, a posting to an account never opened is reported and
+	// still applied, so the account counts too, or the tree would not sum
+	// to zero. In account order, so that the closing sums, rounded to 28
+	// digits, come out the same every time.
+	for _, account := range slices.SortedFunc(l.allAccounts(), byAccountName) {
+		included := len(types) == 0 || slices.Contains(roots, account.Type)
 		if !included && closing == nil {
 			continue
 		}
@@ -156,26 +142,20 @@ func (l *Ledger) newBalanceTree(accounts map[string]*Account, cfg *sharedconfig.
 		}
 	}
 	if closing != nil {
-		entries = l.closeEntries(entries, closing, typeFilter, valuation, valuationDate)
+		entries = l.closeEntries(entries, closing, slices.Contains(roots, cfg.AccountNames.Equity), valuation, valuationDate)
 	}
 
-	// Build sorted currency list
 	currencySet := make(map[string]bool)
 	for _, entry := range entries {
 		for _, currency := range entry.balance.currencies() {
 			currencySet[currency] = true
 		}
 	}
-	currencies := make([]string, 0, len(currencySet))
-	for currency := range currencySet {
-		currencies = append(currencies, currency)
-	}
-	slices.Sort(currencies)
 
-	// Build the tree structure
-	tree := buildBalanceTree(cfg, entries, typeFilter)
-
-	// Set metadata
+	tree := buildBalanceTree(roots, entries)
+	// Never nil: the web API sends it as a JSON array.
+	tree.Currencies = slices.AppendSeq(make([]string, 0, len(currencySet)), maps.Keys(currencySet))
+	slices.Sort(tree.Currencies)
 	if startDate != nil {
 		s := startDate.String()
 		tree.StartDate = &s
@@ -184,10 +164,14 @@ func (l *Ledger) newBalanceTree(accounts map[string]*Account, cfg *sharedconfig.
 		e := endDate.String()
 		tree.EndDate = &e
 	}
-	tree.Currencies = currencies
-
 	return tree, nil
 }
+
+// unrealizedGainsLeaf is the leaf, under the equity root, of the account
+// Closed balances hold Unrealized gains in. Beancount's
+// account_unrealized_gains option names one under the income root; this one
+// is under equity, like fava's, and fixed.
+const unrealizedGainsLeaf = "Earnings:Unrealized"
 
 // closingBalances gathers, account by account in account order, what
 // Closed balances add under Equity: the Current earnings positions, the
@@ -263,14 +247,12 @@ func (l *Ledger) conversions(closing *closingBalances) []Position {
 // becomes an entry of its own. Unrealized gains, At market value or
 // Converted to a currency only, is what leaves the valued Assets,
 // Liabilities and Equity summing to zero, every other computed account
-// included.
-func (l *Ledger) closeEntries(entries []balanceTreeEntry, closing *closingBalances, typeFilter map[string]bool, v Valuation, date *ast.Date) []balanceTreeEntry {
+// included. Without the equity root among the tree's, showEquity false,
+// there is nowhere to add them.
+func (l *Ledger) closeEntries(entries []balanceTreeEntry, closing *closingBalances, showEquity bool, v Valuation, date *ast.Date) []balanceTreeEntry {
 	equity := closing.cfg.AccountNames.Equity
 	add := func(name string, balance *Balance) {
-		if balance.IsZero() {
-			return
-		}
-		if !typeFilter[equity] {
+		if balance.IsZero() || !showEquity {
 			return
 		}
 		for i := range entries {
@@ -304,73 +286,34 @@ func (l *Ledger) closeEntries(entries []balanceTreeEntry, closing *closingBalanc
 	return entries
 }
 
-// buildBalanceTree constructs the hierarchical tree structure from account entries.
-// balanceTreeEntry is used internally by GetBalanceTree.
+// balanceTreeEntry is an account of the tree with its balance.
 type balanceTreeEntry struct {
 	name        string
 	accountType string // the account type root name
 	balance     *Balance
 }
 
-func buildBalanceTree(cfg *sharedconfig.Config, entries []balanceTreeEntry, typeFilter map[string]bool) *BalanceTree {
-	// Group accounts by type
-	accountsByType := make(map[string][]balanceTreeEntry)
+// buildBalanceTree builds a root node for each of roots that has entries,
+// in roots' order.
+func buildBalanceTree(roots []string, entries []balanceTreeEntry) *BalanceTree {
+	byType := make(map[string][]balanceTreeEntry)
 	for _, entry := range entries {
-		accountsByType[entry.accountType] = append(accountsByType[entry.accountType], entry)
+		byType[entry.accountType] = append(byType[entry.accountType], entry)
 	}
-
-	// Determine which types to include
-	var typeOrder []ast.AccountType
-	if len(typeFilter) > 0 {
-		// Use filtered types in standard order
-		for _, t := range []ast.AccountType{
-			ast.AccountTypeAssets,
-			ast.AccountTypeLiabilities,
-			ast.AccountTypeEquity,
-			ast.AccountTypeIncome,
-			ast.AccountTypeExpenses,
-		} {
-			typeName := cfg.ToAccountTypeName(t)
-			if typeFilter[typeName] {
-				typeOrder = append(typeOrder, t)
-			}
-		}
-	} else {
-		// All types in standard order
-		typeOrder = []ast.AccountType{
-			ast.AccountTypeAssets,
-			ast.AccountTypeLiabilities,
-			ast.AccountTypeEquity,
-			ast.AccountTypeIncome,
-			ast.AccountTypeExpenses,
+	tree := &BalanceTree{}
+	for _, root := range roots {
+		if typeEntries := byType[root]; len(typeEntries) > 0 {
+			tree.Roots = append(tree.Roots, buildTypeSubtree(root, typeEntries))
 		}
 	}
-
-	// Build root nodes for each type
-	var roots []*BalanceNode
-	for _, accountType := range typeOrder {
-		typeName := cfg.ToAccountTypeName(accountType)
-		typeEntries := accountsByType[typeName]
-
-		if len(typeEntries) == 0 {
-			continue
-		}
-
-		// Build subtree for this type
-		root := buildTypeSubtree(typeName, typeEntries)
-		roots = append(roots, root)
-	}
-
-	return &BalanceTree{Roots: roots}
+	return tree
 }
 
 // buildTypeSubtree builds a subtree for a single account type.
 func buildTypeSubtree(typeName string, entries []balanceTreeEntry) *BalanceNode {
-	// Create a map of account name to node for quick lookup
 	nodeMap := make(map[string]*BalanceNode)
 	childSets := make(map[string]map[string]struct{})
 
-	// Create leaf nodes for all accounts
 	for _, entry := range entries {
 		accountName := entry.name
 		nodeMap[accountName] = &BalanceNode{
@@ -423,7 +366,6 @@ func buildTypeSubtree(typeName string, entries []balanceTreeEntry) *BalanceNode 
 		}
 	}
 
-	// Sort children at each level
 	for _, node := range nodeMap {
 		slices.SortFunc(node.Children, func(a, b *BalanceNode) int {
 			if a.Name < b.Name {
@@ -445,7 +387,6 @@ func buildTypeSubtree(typeName string, entries []balanceTreeEntry) *BalanceNode 
 		}
 	}
 
-	// Create the type root node
 	root := &BalanceNode{
 		Name:     typeName,
 		Account:  "", // Virtual root, not an actual account
@@ -461,7 +402,6 @@ func buildTypeSubtree(typeName string, entries []balanceTreeEntry) *BalanceNode 
 		}
 	}
 
-	// Sort root's children
 	slices.SortFunc(root.Children, func(a, b *BalanceNode) int {
 		if a.Name < b.Name {
 			return -1
@@ -472,7 +412,6 @@ func buildTypeSubtree(typeName string, entries []balanceTreeEntry) *BalanceNode 
 		return 0
 	})
 
-	// Aggregate balances from children to root
 	for _, child := range root.Children {
 		aggregate(child)
 		root.Balance.merge(child.Balance)

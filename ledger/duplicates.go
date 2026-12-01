@@ -61,10 +61,7 @@ func (l *Ledger) duplicateTransaction(txn *ast.Transaction) *ast.Transaction {
 		if posting.Amount == nil {
 			continue
 		}
-		account, ok := l.accounts[string(posting.Account)]
-		if !ok {
-			account, ok = l.unopened[string(posting.Account)]
-		}
+		account, ok := l.posted(string(posting.Account))
 		if !ok {
 			continue
 		}

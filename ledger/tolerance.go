@@ -17,7 +17,8 @@ type tolerances struct {
 	options *sharedconfig.Tolerance
 }
 
-// newTolerances takes the tolerance options, the defaults when nil.
+// newTolerances takes the tolerance options, never nil: a Config holds the
+// defaults for the ones a ledger does not set.
 func newTolerances(options *sharedconfig.Tolerance) tolerances {
 	return tolerances{options: options}
 }
@@ -159,6 +160,12 @@ func (t tolerances) fromCost(shares []toleranceShare) map[string]decimal.Decimal
 		}
 	}
 	return fromCost
+}
+
+// booked returns the tolerances of tt's transaction once booked
+// (tolerances.booked).
+func (tt transactionTolerances) booked(postings []*ast.Posting, costs map[*ast.Posting]*ast.Cost, reducedPositions map[*ast.Posting][]BookedPosition) transactionTolerances {
+	return tt.tolerances.booked(postings, costs, reducedPositions)
 }
 
 // transactionTolerances is one transaction's tolerance per currency at one

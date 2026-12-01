@@ -2,7 +2,6 @@ package ledger
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"testing"
 
@@ -72,7 +71,7 @@ func TestErrorKinds(t *testing.T) {
 		{newInvalidCostError(txn, account, 0, "{x USD}", details), "InvalidCostError", 10, txn},
 		{newTotalCostError(txn, posting, "cannot use total cost with zero quantity"), "TotalCostError", 10, txn},
 		{newInvalidPriceError(txn, account, 0, "@ x USD", details), "InvalidPriceError", 10, txn},
-		{newInvalidMetadataError(txn, account, "k", nil, "duplicate key"), "InvalidMetadataError", 10, txn},
+		{newInvalidMetadataError(txn, account, "k", nil), "InvalidMetadataError", 10, txn},
 		{newInsufficientInventoryError(txn, account, details), "InsufficientInventoryError", 10, txn},
 		{newAmbiguousBookingError(txn, account, details), "AmbiguousBookingError", 10, txn},
 		{newCurrencyConstraintError(txn, account, "EUR"), "CurrencyConstraintError", 10, txn},
@@ -95,13 +94,6 @@ func TestErrorKinds(t *testing.T) {
 			assert.Equal(t, tt.line, positioned.GetPosition().Line)
 			assert.Equal(t, tt.directive, positioned.GetDirective())
 
-			data, err := json.Marshal(tt.err)
-			assert.NoError(t, err)
-			var rendered map[string]any
-			assert.NoError(t, json.Unmarshal(data, &rendered))
-			assert.Equal[any](t, tt.kind, rendered["type"])
-			assert.Equal[any](t, tt.err.Error(), rendered["message"])
-			assert.NotZero(t, rendered["position"])
 		})
 	}
 }

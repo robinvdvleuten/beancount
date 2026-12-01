@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/alecthomas/assert/v2"
 	"github.com/robinvdvleuten/beancount/ast"
@@ -13,11 +12,6 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// newTestValidator is a helper for tests that need a validator with default config.
-func newTestValidator(accounts map[string]*Account) *validator {
-	return newValidator(accounts, openIndex{}, sharedconfig.New())
-}
-
 // bookAndValidate books txn against empty inventories and validates the
 // result against the accounts, as Process does.
 func bookAndValidate(accounts map[string]*Account, txn *ast.Transaction) ([]error, *bookedTransaction) {
@@ -25,204 +19,7 @@ func bookAndValidate(accounts map[string]*Account, txn *ast.Transaction) ([]erro
 	if len(errs) > 0 {
 		return errs, nil
 	}
-	return newTestValidator(accounts).validateTransaction(context.Background(), txn, booked)
-}
-
-func TestValidateDateRange(t *testing.T) {
-	tests := []struct {
-		name      string
-		dateStr   string
-		wantError bool
-		errorMsg  string
-	}{
-		{
-			name:      "valid year 2024",
-			dateStr:   "2024-01-15",
-			wantError: false,
-		},
-		{
-			name:      "valid year 1 (minimum)",
-			dateStr:   "0001-01-01",
-			wantError: false,
-		},
-		{
-			name:      "valid year 9999 (maximum)",
-			dateStr:   "9999-12-31",
-			wantError: false,
-		},
-		{
-			name:      "valid year 100",
-			dateStr:   "0100-06-15",
-			wantError: false,
-		},
-		{
-			name:      "valid year 1000",
-			dateStr:   "1000-01-01",
-			wantError: false,
-		},
-		{
-			name:      "nil date is valid",
-			dateStr:   "",
-			wantError: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var date *ast.Date
-			if tt.dateStr != "" {
-				d, err := ast.NewDate(tt.dateStr)
-				assert.NoError(t, err)
-				date = d
-			}
-
-			err := validateDateRange(date)
-
-			if tt.wantError {
-				assert.Error(t, err)
-				if tt.errorMsg != "" {
-					assert.Contains(t, err.Error(), tt.errorMsg)
-				}
-			} else {
-				assert.NoError(t, err)
-			}
-		})
-	}
-
-	// Test year 0 separately - must use time.Date since ast.NewDate parses strings
-	// and Go's time.Parse("2006-01-02", "0000-01-01") produces year 0
-	t.Run("invalid year 0", func(t *testing.T) {
-		date := ast.NewDateFromTime(time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC))
-		err := validateDateRange(date)
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "year 0 is out of range")
-	})
-}
-
-func TestValidateAccountsOpen(t *testing.T) {
-	// Setup test accounts
-	date2024, _ := ast.NewDate("2024-01-15")
-	date2025, _ := ast.NewDate("2025-01-15")
-	checking, _ := ast.NewAccount("Assets:Checking")
-	expenses, _ := ast.NewAccount("Expenses:Groceries")
-
-	openAccount := &Account{
-		name:      checking,
-		OpenDate:  date2024,
-		inventory: newInventory(),
-	}
-
-	closedAccount := &Account{
-		name:      checking,
-		OpenDate:  date2024,
-		CloseDate: date2024,
-		inventory: newInventory(),
-	}
-
-	tests := []struct {
-		name         string
-		txn          *ast.Transaction
-		accounts     map[string]*Account
-		wantErrCount int
-		wantErrType  string
-	}{
-		{
-			name: "all accounts open",
-			txn: ast.NewTransaction(date2025, "Test",
-				ast.WithPostings(
-					ast.NewPosting(checking, ast.WithAmount("100", "USD")),
-					ast.NewPosting(expenses, ast.WithAmount("-100", "USD")),
-				),
-			),
-			accounts: map[string]*Account{
-				"Assets:Checking": &Account{
-					name:      checking,
-					OpenDate:  date2024,
-					inventory: newInventory(),
-				},
-				"Expenses:Groceries": &Account{
-					name:      expenses,
-					OpenDate:  date2024,
-					inventory: newInventory(),
-				},
-			},
-			wantErrCount: 0,
-		},
-		{
-			name: "account not opened yet",
-			txn: ast.NewTransaction(date2024, "Test",
-				ast.WithPostings(
-					ast.NewPosting(checking, ast.WithAmount("100", "USD")),
-				),
-			),
-			accounts:     map[string]*Account{}, // No accounts
-			wantErrCount: 1,
-			wantErrType:  "AccountNotOpenError",
-		},
-		{
-			name: "account closed",
-			txn: ast.NewTransaction(date2025, "Test", // After close date
-				ast.WithPostings(
-					ast.NewPosting(checking, ast.WithAmount("100", "USD")),
-				),
-			),
-			accounts: map[string]*Account{
-				"Assets:Checking": closedAccount,
-			},
-			wantErrCount: 1,
-			wantErrType:  "AccountNotOpenError",
-		},
-		{
-			name: "multiple errors - both postings to closed accounts",
-			txn: ast.NewTransaction(date2025, "Test",
-				ast.WithPostings(
-					ast.NewPosting(checking, ast.WithAmount("100", "USD")),
-					ast.NewPosting(expenses, ast.WithAmount("-100", "USD")),
-				),
-			),
-			accounts: map[string]*Account{
-				"Assets:Checking": &Account{
-					name:      checking,
-					OpenDate:  date2024,
-					CloseDate: date2024,
-					inventory: newInventory(),
-				},
-				"Expenses:Groceries": &Account{
-					name:      expenses,
-					OpenDate:  date2024,
-					CloseDate: date2024,
-					inventory: newInventory(),
-				},
-			},
-			wantErrCount: 2,
-		},
-		{
-			name: "account open on exact open date",
-			txn: ast.NewTransaction(date2024, "Test",
-				ast.WithPostings(
-					ast.NewPosting(checking, ast.WithAmount("100", "USD")),
-				),
-			),
-			accounts: map[string]*Account{
-				"Assets:Checking": openAccount,
-			},
-			wantErrCount: 0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			v := newTestValidator(tt.accounts)
-			errs := v.validateAccountsOpen(tt.txn)
-
-			assert.Equal(t, tt.wantErrCount, len(errs))
-
-			if tt.wantErrType != "" && len(errs) > 0 {
-				// Check error type matches
-				assert.Equal(t, tt.wantErrType, kindOf(errs[0]))
-			}
-		})
-	}
+	return newValidator(accounts, openIndex{}).validateTransaction(txn, booked)
 }
 
 func TestValidateTransaction_Integration(t *testing.T) {
@@ -900,7 +697,7 @@ func TestBalanceTolerance(t *testing.T) {
 				balance.Tolerance = ast.NewAmount(tt.tolerance, "USD")
 			}
 
-			v := newValidator(map[string]*Account{string(account.name): account}, openIndex{first: map[string]*ast.Open{string(account.name): ast.NewOpen(date, account.name, nil, "")}}, sharedconfig.New())
+			v := newValidator(map[string]*Account{string(account.name): account}, openIndex{first: map[string]*ast.Open{string(account.name): ast.NewOpen(date, account.name, nil, "")}})
 			tolerance, err := newTolerances(sharedconfig.NewTolerance()).balance(balance)
 			assert.NoError(t, err)
 			errs := v.checkBalance(balance, account.inventory.get("USD"), tolerance)
@@ -995,159 +792,6 @@ func TestConstraintCurrencyEnforcement(t *testing.T) {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
-			}
-		})
-	}
-}
-
-// TestValidateOpen tests the validateOpen() function
-func TestValidateOpen(t *testing.T) {
-	date2024, _ := ast.NewDate("2024-01-15")
-	date2025, _ := ast.NewDate("2025-01-15")
-	checking, _ := ast.NewAccount("Assets:Checking")
-
-	tests := []struct {
-		name             string
-		accounts         map[string]*Account
-		open             *ast.Open
-		wantErrCount     int
-		wantMetadataCopy bool
-	}{
-		{
-			name:         "valid open directive",
-			accounts:     map[string]*Account{},
-			open:         ast.NewOpen(date2024, checking, nil, ""),
-			wantErrCount: 0,
-		},
-		{
-			name: "account already open",
-			accounts: map[string]*Account{
-				"Assets:Checking": {
-					name:      checking,
-					OpenDate:  date2024,
-					inventory: newInventory(),
-				},
-			},
-			open:         ast.NewOpen(date2025, checking, nil, ""),
-			wantErrCount: 1,
-		},
-		{
-			name: "reopening closed account - error (duplicate open)",
-			accounts: map[string]*Account{
-				"Assets:Checking": {
-					name:      checking,
-					OpenDate:  date2024,
-					CloseDate: date2024,
-					inventory: newInventory(),
-				},
-			},
-			open:         ast.NewOpen(date2025, checking, nil, ""),
-			wantErrCount: 1, // Beancount does NOT allow reopening - duplicate open is an error
-		},
-		{
-			name:     "metadata copying",
-			accounts: map[string]*Account{},
-			open: func() *ast.Open {
-				open := ast.NewOpen(date2024, checking, nil, "")
-				note := ast.NewRawString("Test account")
-				open.Metadata = []*ast.Metadata{
-					{Key: "note", Value: &ast.MetadataValue{StringValue: &note}},
-				}
-				return open
-			}(),
-			wantErrCount:     0,
-			wantMetadataCopy: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			v := newTestValidator(tt.accounts)
-			errs, delta := v.validateOpen(context.Background(), tt.open)
-
-			assert.Equal(t, tt.wantErrCount, len(errs))
-
-			if tt.wantErrCount == 0 && delta != nil {
-				if tt.wantMetadataCopy {
-					assert.True(t, len(delta.metadata) > 0, "expected metadata on delta")
-				}
-
-				// Verify no shared references
-				if tt.open.HasMetadata() && len(delta.metadata) > 0 {
-					// Check that the slices don't point to the same backing array by checking addresses
-					// Using %p format to get pointer addresses as strings
-					openPtr := fmt.Sprintf("%p", &tt.open.Metadata[0])
-					deltaPtr := fmt.Sprintf("%p", &delta.metadata[0])
-					assert.NotEqual(t, openPtr, deltaPtr)
-				}
-			}
-		})
-	}
-}
-
-// TestValidateOpenWithCustomAccountTypes tests account type validation with custom names
-// TestValidateClose tests the validateClose() function
-func TestValidateClose(t *testing.T) {
-	date2024, _ := ast.NewDate("2024-01-15")
-	date2025, _ := ast.NewDate("2025-01-15")
-	checking, _ := ast.NewAccount("Assets:Checking")
-
-	tests := []struct {
-		name         string
-		accounts     map[string]*Account
-		close        *ast.Close
-		wantErrCount int
-		wantErrType  string
-	}{
-		{
-			name:         "closing non-existent account",
-			accounts:     map[string]*Account{},
-			close:        ast.NewClose(date2024, checking),
-			wantErrCount: 1,
-			wantErrType:  "AccountNotClosedError",
-		},
-		{
-			name: "closing already closed account",
-			accounts: map[string]*Account{
-				"Assets:Checking": {
-					name:      checking,
-					OpenDate:  date2024,
-					CloseDate: date2024,
-					inventory: newInventory(),
-				},
-			},
-			close:        ast.NewClose(date2025, checking),
-			wantErrCount: 1,
-			wantErrType:  "AccountAlreadyClosedError",
-		},
-		{
-			name: "valid close directive",
-			accounts: map[string]*Account{
-				"Assets:Checking": {
-					name:      checking,
-					OpenDate:  date2024,
-					inventory: newInventory(),
-				},
-			},
-			close:        ast.NewClose(date2025, checking),
-			wantErrCount: 0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			v := newTestValidator(tt.accounts)
-			errs, delta := v.validateClose(context.Background(), tt.close)
-
-			assert.Equal(t, tt.wantErrCount, len(errs))
-
-			if tt.wantErrType != "" && len(errs) > 0 {
-				errType := kindOf(errs[0])
-				assert.Equal(t, tt.wantErrType, errType)
-			}
-
-			if tt.wantErrCount == 0 {
-				assert.NotEqual(t, nil, delta)
 			}
 		})
 	}
@@ -1419,7 +1063,7 @@ func TestValidateConstraintCurrencies(t *testing.T) {
 				}
 			}
 
-			v := newTestValidator(nil)
+			v := newValidator(nil, openIndex{})
 			v.opens.currencies = map[string][]string{"Assets:Checking": tt.constraints}
 			errs := v.validateConstraintCurrencies(tt.txn)
 
