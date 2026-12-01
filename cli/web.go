@@ -1,14 +1,14 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/alecthomas/kong"
 
-	"github.com/robinvdvleuten/beancount/telemetry"
 	"github.com/robinvdvleuten/beancount/web"
 )
 
@@ -22,17 +22,12 @@ type WebCmd struct {
 }
 
 func (cmd *WebCmd) Run(ctx *kong.Context, globals *Globals) error {
-	runCtx := context.Background()
-
-	if globals.Telemetry {
-		collector := telemetry.NewTimingCollector()
-		runCtx = telemetry.WithCollector(runCtx, collector)
-
-		defer func() {
-			_, _ = fmt.Fprintln(ctx.Stderr)
-			collector.Report(ctx.Stderr)
-		}()
-	}
+	runCtx, done := globals.start(ctx.Stderr)
+	defer done()
+	// An interrupt, or a container's stop, shuts the server down, so Start
+	// returns.
+	runCtx, stop := signal.NotifyContext(runCtx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	ledgerFile, err := filepath.Abs(cmd.File)
 	if err != nil {
@@ -44,7 +39,7 @@ func (cmd *WebCmd) Run(ctx *kong.Context, globals *Globals) error {
 			shouldCreate := cmd.Create
 
 			if !shouldCreate {
-				confirmed, err := promptYesNo(ctx, fmt.Sprintf("File %q does not exist. Create it?", ledgerFile))
+				confirmed, err := promptYesNo(fmt.Sprintf("File %q does not exist. Create it?", ledgerFile))
 				if err != nil {
 					return fmt.Errorf("failed to read confirmation: %w", err)
 				}
@@ -70,16 +65,7 @@ func (cmd *WebCmd) Run(ctx *kong.Context, globals *Globals) error {
 		}
 	}
 
-	version := Version
-	if version == "" {
-		version = "dev"
-	}
-	commitSHA := CommitSHA
-	if commitSHA == "" {
-		commitSHA = "local"
-	}
-
-	server := web.NewWithVersion(cmd.Port, ledgerFile, version, commitSHA)
+	server := web.New(cmd.Port, ledgerFile, globals.BuildVersion, globals.BuildCommit)
 	server.Host = cmd.Host
 	server.ReadOnly = cmd.ReadOnly
 	server.WatchEnabled = cmd.Watch

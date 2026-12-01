@@ -12,7 +12,6 @@ import (
 
 	"github.com/robinvdvleuten/beancount/formatter"
 	"github.com/robinvdvleuten/beancount/loader"
-	"github.com/robinvdvleuten/beancount/telemetry"
 )
 
 type FormatCmd struct {
@@ -35,7 +34,7 @@ func (cmd *FormatCmd) Validate() error {
 			return errors.New("--in-place needs at least one file")
 		}
 		for _, file := range cmd.Files {
-			if file.Filename == "<stdin>" {
+			if file.IsStdin() {
 				return errors.New("--in-place needs a file, not stdin")
 			}
 		}
@@ -49,30 +48,24 @@ func (cmd *FormatCmd) Run(ctx *kong.Context, globals *Globals) error {
 		files = []FileOrStdin{{}}
 	}
 
-	runCtx := context.Background()
+	runCtx, done := globals.start(ctx.Stderr)
+	defer done()
 
-	var collector telemetry.Collector
-	if globals.Telemetry {
-		collector = telemetry.NewTimingCollector()
-		runCtx = telemetry.WithCollector(runCtx, collector)
-
-		defer func() {
-			_, _ = fmt.Fprintln(ctx.Stderr)
-			collector.Report(ctx.Stderr)
-		}()
-	}
-
+	// Every file is there before any is written.
+	sources := make([]loader.Source, len(files))
 	for i := range files {
-		if err := files[i].EnsureContents(); err != nil {
+		src, err := files[i].Source()
+		if err != nil {
 			return err
 		}
+		sources[i] = src
 	}
 
 	failed := false
 	for i := range files {
 		file := &files[i]
 		var formatted bytes.Buffer
-		ok, err := cmd.format(runCtx, ctx.Stderr, file, &formatted)
+		ok, err := cmd.format(runCtx, ctx.Stderr, file, sources[i], &formatted)
 		if err != nil {
 			return err
 		}
@@ -101,20 +94,22 @@ func (cmd *FormatCmd) Run(ctx *kong.Context, globals *Globals) error {
 		}
 	}
 	if failed {
-		return NewCommandError(1)
+		return ErrCommandFailed
 	}
 	return nil
 }
 
 // format formats one file into w. It reports a file that fails to load on
 // stderr and returns false.
-func (cmd *FormatCmd) format(ctx context.Context, stderr io.Writer, file *FileOrStdin, w io.Writer) (bool, error) {
-	sourceContent, err := file.GetSourceContent()
+func (cmd *FormatCmd) format(ctx context.Context, stderr io.Writer, file *FileOrStdin, src loader.Source, w io.Writer) (bool, error) {
+	sourceContent, err := file.content()
 	if err != nil {
 		return false, fmt.Errorf("failed to read file: %w", err)
 	}
+	// The tree is formatted against the text it was parsed from.
+	src.Data = sourceContent
 
-	loadResult, err := loader.New().Load(ctx, file.Source())
+	loadResult, err := loader.New().Load(ctx, src)
 	if err != nil {
 		printLoadFailure(stderr, file.errorRenderer(sourceContent), loadFailureCompact, err)
 		return false, nil
@@ -123,17 +118,12 @@ func (cmd *FormatCmd) format(ctx context.Context, stderr io.Writer, file *FileOr
 		printInfof(stderr, "%s", warning)
 	}
 
-	var opts []formatter.Option
-	if cmd.CurrencyColumn > 0 {
-		opts = append(opts, formatter.WithCurrencyColumn(cmd.CurrencyColumn))
-	}
-	if cmd.PrefixWidth > 0 {
-		opts = append(opts, formatter.WithPrefixWidth(cmd.PrefixWidth))
-	}
-	if cmd.NumWidth > 0 {
-		opts = append(opts, formatter.WithNumWidth(cmd.NumWidth))
-	}
-	if err := formatter.New(opts...).Format(ctx, loadResult.AST, sourceContent, w); err != nil {
+	f := formatter.New(
+		formatter.WithCurrencyColumn(cmd.CurrencyColumn),
+		formatter.WithPrefixWidth(cmd.PrefixWidth),
+		formatter.WithNumWidth(cmd.NumWidth),
+	)
+	if err := f.Format(ctx, loadResult.AST, sourceContent, w); err != nil {
 		return false, err
 	}
 	return true, nil

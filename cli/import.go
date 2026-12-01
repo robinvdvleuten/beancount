@@ -6,7 +6,6 @@ import (
 	stdErrors "errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/robinvdvleuten/beancount/importer"
 	"github.com/robinvdvleuten/beancount/ledger"
 	"github.com/robinvdvleuten/beancount/ledgerload"
-	"github.com/robinvdvleuten/beancount/loader"
 	"github.com/robinvdvleuten/beancount/parser"
 	"github.com/robinvdvleuten/beancount/printer"
 )
@@ -28,47 +26,48 @@ type ImportCmd struct {
 	Statement      string `help:"Statement for the Importer to read." arg:"" type:"existingfile"`
 }
 
-func (cmd *ImportCmd) Run(ctx *kong.Context) error {
-	runCtx := context.Background()
+func (cmd *ImportCmd) Run(ctx *kong.Context, globals *Globals) error {
+	runCtx, done := globals.start(ctx.Stderr)
+	defer done()
 	name := filepath.Base(cmd.With)
 
 	unknown, err := ast.NewAccount(cmd.UnknownAccount)
 	if err != nil {
 		printError(ctx.Stderr, fmt.Sprintf("invalid --unknown-account %q: %s", cmd.UnknownAccount, err))
-		return NewCommandError(1)
+		return ErrCommandFailed
 	}
 
 	client, err := importer.Open(runCtx, cmd.With, ctx.Stderr)
 	if err != nil {
 		printError(ctx.Stderr, err.Error())
-		return NewCommandError(1)
+		return ErrCommandFailed
 	}
 	defer client.Close()
 
 	matches, err := client.Identify(runCtx, cmd.Statement)
 	if err != nil {
 		printError(ctx.Stderr, fmt.Sprintf("importer %s: %s", name, err))
-		return NewCommandError(1)
+		return ErrCommandFailed
 	}
 	if !matches {
 		printError(ctx.Stderr, fmt.Sprintf("importer %s does not recognize %s", name, cmd.Statement))
-		return NewCommandError(1)
+		return ErrCommandFailed
 	}
 
 	directives, err := client.Extract(runCtx, cmd.Statement)
 	if err != nil {
 		printError(ctx.Stderr, fmt.Sprintf("importer %s: %s", name, err))
-		return NewCommandError(1)
+		return ErrCommandFailed
 	}
 
-	existing, err := ledgerload.Load(runCtx, loader.Source{Path: cmd.Ledger})
+	ledgerFile := FileOrStdin{Filename: cmd.Ledger}
+	src, err := ledgerFile.Source()
 	if err != nil {
-		source, readErr := os.ReadFile(cmd.Ledger)
-		if readErr != nil {
-			return fmt.Errorf("failed to read %s: %w", cmd.Ledger, readErr)
-		}
-		printLoadFailure(ctx.Stderr, NewErrorRenderer(map[string][]byte{cmd.Ledger: source}), loadFailureLabelled, err)
-		return NewCommandError(1)
+		return err
+	}
+	existing, err := ledgerload.Load(runCtx, src)
+	if err != nil {
+		return ledgerFile.reportLoadFailure(ctx.Stderr, loadFailureLabelled, err)
 	}
 
 	// Duplicates are looked up in the ledger alone. Its errors are reported
@@ -91,18 +90,18 @@ func (cmd *ImportCmd) Run(ctx *kong.Context) error {
 	if err != nil {
 		var syntaxErrs parser.ParseErrors
 		if !stdErrors.As(err, &syntaxErrs) {
-			syntaxErrs = parser.ParseErrors{parser.NewParseErrorWithSource(extractedName, err, text)}
+			return err
 		}
 		printLoadFailure(ctx.Stderr, NewErrorRenderer(map[string][]byte{extractedName: text}), loadFailureLabelled, syntaxErrs.Unwrap()...)
-		return NewCommandError(1)
+		return ErrCommandFailed
 	}
 
 	checked, err := existing.With(runCtx, extracted.Directives)
 	if err != nil {
 		return err
 	}
-	if checkLedger(ctx.Stderr, checked, checked.Root) > 0 {
-		return NewCommandError(1)
+	if checkLedger(ctx.Stderr, checked) > 0 {
+		return ErrCommandFailed
 	}
 
 	_, err = ctx.Stdout.Write(text)

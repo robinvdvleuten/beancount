@@ -46,9 +46,7 @@ func TestQueryErrorOnStderr(t *testing.T) {
 		assert.Equal(t, "error: column \"bogus\" not found in table \"postings\"\n"+
 			"| SELECT bogus\n"+
 			"|        ^^^^^\n", stderr)
-		var cmdErr *CommandError
-		assert.True(t, errors.As(err, &cmdErr), "want a CommandError, got %v", err)
-		assert.Equal(t, 1, cmdErr.ExitCode())
+		assert.IsError(t, err, ErrCommandFailed)
 	}
 	_, err := os.Stat(outFile)
 	assert.True(t, errors.Is(err, fs.ErrNotExist), "want no %s, got %v", outFile, err)

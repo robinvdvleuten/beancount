@@ -71,7 +71,7 @@ func BenchmarkCheckScaling(b *testing.B) {
 					if err != nil {
 						b.Fatal(err)
 					}
-					errorCount := checkLedger(io.Discard, result, path)
+					errorCount := checkLedger(io.Discard, result)
 					if want := sc.errors(n); errorCount != want {
 						b.Fatalf("got %d errors, want %d", errorCount, want)
 					}

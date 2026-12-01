@@ -76,9 +76,8 @@ func runOurQuery(t *testing.T, fixture queryFixture, format string, numberify bo
 	var stdout, stderr strings.Builder
 	err = reportQueryError(&stderr, query.Run(ctx, qctx, fixture.query, query.Format(format), numberify, &stdout))
 	output := queryOutput{stdout: stdout.String(), stderr: stderr.String()}
-	var cmdErr *CommandError
-	if stdErrors.As(err, &cmdErr) {
-		output.exitCode = cmdErr.ExitCode()
+	if stdErrors.Is(err, ErrCommandFailed) {
+		output.exitCode = 1
 	} else {
 		assert.NoError(t, err)
 	}

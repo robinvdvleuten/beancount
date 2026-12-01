@@ -1,20 +1,16 @@
 package cli
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"path/filepath"
-	"sync"
 
 	"github.com/alecthomas/kong"
 
 	"github.com/robinvdvleuten/beancount/diagnostic"
 	"github.com/robinvdvleuten/beancount/ledgerload"
 	"github.com/robinvdvleuten/beancount/parser"
-	"github.com/robinvdvleuten/beancount/telemetry"
 )
 
 type CheckCmd struct {
@@ -23,51 +19,26 @@ type CheckCmd struct {
 }
 
 func (cmd *CheckCmd) Run(ctx *kong.Context, globals *Globals) error {
-	if err := cmd.File.EnsureContents(); err != nil {
+	src, err := cmd.File.Source()
+	if err != nil {
 		if cmd.JSON && errors.Is(err, fs.ErrNotExist) {
-			return writeJSONErrors(ctx.Stdout, []error{newMissingFileError(cmd.File.GetAbsoluteFilename())})
+			return writeJSONErrors(ctx.Stdout, []error{newMissingFileError(cmd.File.path())})
 		}
 		return err
 	}
 
-	runCtx := context.Background()
+	runCtx, done := globals.start(ctx.Stderr)
+	defer done()
 
-	var collector telemetry.Collector
-	var checkTimer telemetry.Timer
-	var once sync.Once
-
-	reportTelemetry := func() {
-		once.Do(func() {
-			if collector != nil {
-				checkTimer.End()
-				_, _ = fmt.Fprintln(ctx.Stderr)
-				collector.Report(ctx.Stderr)
-			}
-		})
-	}
-
-	if globals.Telemetry {
-		collector = telemetry.NewTimingCollector()
-		runCtx = telemetry.WithCollector(runCtx, collector)
-
-		checkTimer = collector.Start(fmt.Sprintf("check %s", filepath.Base(cmd.File.Filename)))
-		runCtx = telemetry.WithRootTimer(runCtx, checkTimer)
-
-		defer reportTelemetry()
-	}
-
-	result, err := ledgerload.Load(runCtx, cmd.File.Source())
+	result, err := ledgerload.Load(runCtx, src)
 	if cmd.JSON {
 		return writeJSONErrors(ctx.Stdout, checkJSONErrors(result, err))
 	}
 	if err != nil {
-		failed := cmd.File.reportLoadFailure(ctx.Stderr, loadFailureLabelled, err)
-		reportTelemetry()
-		return failed
+		return cmd.File.reportLoadFailure(ctx.Stderr, loadFailureLabelled, err)
 	}
-	if errorCount := checkLedger(ctx.Stderr, result, cmd.File.GetAbsoluteFilename()); errorCount > 0 {
-		reportTelemetry()
-		return NewCommandError(1)
+	if errorCount := checkLedger(ctx.Stderr, result); errorCount > 0 {
+		return ErrCommandFailed
 	}
 
 	printSuccess(ctx.Stdout, "Check passed")
@@ -78,7 +49,7 @@ func (cmd *CheckCmd) Run(ctx *kong.Context, globals *Globals) error {
 // checkLedger prints the load diagnostics and the validation errors of a
 // loaded ledger, each in the context of the loaded file its position names.
 // It returns how many errors it printed.
-func checkLedger(stderr io.Writer, result *ledgerload.Result, mainFile string) int {
+func checkLedger(stderr io.Writer, result *ledgerload.Result) int {
 	for _, warning := range diagnostic.Warnings(result.LoadDiagnostics) {
 		printInfof(stderr, "%s", warning)
 	}
@@ -89,7 +60,7 @@ func checkLedger(stderr io.Writer, result *ledgerload.Result, mainFile string) i
 	for _, loadErr := range loadErrors {
 		// A syntax error in the main file is shown in its source context,
 		// like a failed load.
-		if syntaxErr, ok := loadErr.(*parser.ParseError); ok && syntaxErr.Pos.Filename == mainFile {
+		if syntaxErr, ok := loadErr.(*parser.ParseError); ok && syntaxErr.Pos.Filename == result.Root {
 			_, _ = fmt.Fprintln(stderr, renderer.Render(syntaxErr))
 			continue
 		}

@@ -59,8 +59,7 @@ func TestCheckStdin(t *testing.T) {
 			"  Assets:Bank  2 USD\n"
 		withStdin(t, input)
 		_, stderr, err := runCommand(t, "check", "-")
-		var cmdErr *CommandError
-		assert.True(t, errors.As(err, &cmdErr), "want a CommandError, got %v", err)
+		assert.IsError(t, err, ErrCommandFailed)
 		// The directives after the syntax error are checked.
 		assert.Equal(t, []int{2, 4}, errorLines("/dev/stdin", stderr), stderr)
 		assert.Contains(t, stderr, "/dev/stdin:4: Transaction does not balance: (3 USD)")
@@ -74,8 +73,7 @@ func TestCheckStdin(t *testing.T) {
 		input := "include \"inc.beancount\"\n2024-01-01 open Assets:Cash\n"
 		withStdin(t, input)
 		_, stderr, err := runCommand(t, "check", "-")
-		var cmdErr *CommandError
-		assert.True(t, errors.As(err, &cmdErr), "want a CommandError, got %v", err)
+		assert.IsError(t, err, ErrCommandFailed)
 		const message = `File glob "inc.beancount" does not match any files`
 		// Like a file's, the missing include is blamed on its line, and
 		// bean-check's on <load>:0 (KNOWN_GAPS.md).
@@ -95,8 +93,7 @@ func TestCheckStdin(t *testing.T) {
 		input := "include \"" + filepath.ToSlash(included) + "\"\n2024-01-01 open Assets:Cash\n"
 		withStdin(t, input)
 		_, stderr, err := runCommand(t, "check", "-")
-		var cmdErr *CommandError
-		assert.True(t, errors.As(err, &cmdErr), "want a CommandError, got %v", err)
+		assert.IsError(t, err, ErrCommandFailed)
 		assert.Equal(t, []int{2}, errorLines(included, stderr), stderr)
 
 		if official, ok := runOfficialCheckStdin(t, input); ok {
@@ -108,8 +105,7 @@ func TestCheckStdin(t *testing.T) {
 		input := "option \"documents\" \"docs\"\n2024-01-01 open Assets:Cash\n"
 		withStdin(t, input)
 		_, stderr, err := runCommand(t, "check", "-")
-		var cmdErr *CommandError
-		assert.True(t, errors.As(err, &cmdErr), "want a CommandError, got %v", err)
+		assert.IsError(t, err, ErrCommandFailed)
 		root, err := filepath.Abs("/dev/docs")
 		assert.NoError(t, err)
 		message := "Document root '" + root + "' does not exist"

@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,9 +55,8 @@ func runImportFiles(t *testing.T, importerPath, ledgerPath, statementPath string
 
 	code := 0
 	if err := ctx.Run(); err != nil {
-		var cmdErr *CommandError
-		assert.True(t, errors.As(err, &cmdErr), "unexpected error: %v", err)
-		code = cmdErr.ExitCode()
+		assert.IsError(t, err, ErrCommandFailed)
+		code = 1
 	}
 	return stdout.String(), stderr.String(), code
 }

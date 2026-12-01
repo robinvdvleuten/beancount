@@ -485,9 +485,8 @@ func (f *fuzzer) ours() (v verdict) {
 		var stdout, stderr strings.Builder
 		err := reportQueryError(&stderr, query.Run(ctx, qctx, statement, query.Format("text"), false, &stdout))
 		output := queryOutput{stdout: stdout.String(), stderr: stderr.String()}
-		var cmdErr *CommandError
-		if stdErrors.As(err, &cmdErr) {
-			output.exitCode = cmdErr.ExitCode()
+		if stdErrors.Is(err, ErrCommandFailed) {
+			output.exitCode = 1
 		} else if err != nil {
 			panic(err)
 		}

@@ -20,7 +20,6 @@ import (
 )
 
 func TestErrorRenderer_RenderParseErrorWithSourceContext(t *testing.T) {
-	// Create source content with a parse error
 	sourceContent := `2024-01-15 * "Cafe purchase" "Lunch at cafe"
   Expenses:Food:Cafe                     -25.00 USD
   Assets:Checking
@@ -36,29 +35,19 @@ func TestErrorRenderer_RenderParseErrorWithSourceContext(t *testing.T) {
 			Column:   49,
 		},
 		Msg: "expected currency",
-		SourceRange: parser.SourceRange{
-			StartOffset: 0,
-			EndOffset:   len(sourceContent),
-			Source:      []byte(sourceContent),
-		},
 	}
 
-	renderer := NewErrorRenderer(nil)
+	renderer := NewErrorRenderer(map[string][]byte{"test.beancount": []byte(sourceContent)})
 	output := renderer.Render(parseErr)
 
-	// Verify the output contains the error message
 	assert.Contains(t, output, "expected currency")
 
-	// Verify the output contains the filename and position
 	assert.Contains(t, output, "test.beancount:6:49")
 
-	// Verify the output contains source lines
 	assert.Contains(t, output, "Expenses:Food:Restaurant")
 
-	// Verify the caret is present
 	assert.Contains(t, output, "^")
 
-	// Verify the source lines are indented with 3 spaces
 	lines := strings.Split(output, "\n")
 	foundIndentedLine := false
 	for _, line := range lines {
@@ -71,7 +60,6 @@ func TestErrorRenderer_RenderParseErrorWithSourceContext(t *testing.T) {
 }
 
 func TestErrorRenderer_RenderParseErrorWithoutSourceContext(t *testing.T) {
-	// Create a parse error without source range (fallback behavior)
 	parseErr := &parser.ParseError{
 		Pos: ast.Position{
 			Filename: "test.beancount",
@@ -79,13 +67,11 @@ func TestErrorRenderer_RenderParseErrorWithoutSourceContext(t *testing.T) {
 			Column:   49,
 		},
 		Msg: "expected currency",
-		// SourceRange is empty (Source is nil)
 	}
 
 	renderer := NewErrorRenderer(nil)
 	output := renderer.Render(parseErr)
 
-	// Should fall back to basic position formatting
 	expected := "test.beancount:6:49: expected currency"
 	assert.Equal(t, expected, output)
 }
@@ -95,22 +81,22 @@ func TestErrorRenderer_RenderWithSourceContext(t *testing.T) {
   Expenses:Food                     -10.00 USD
   Assets:Cash`
 
-	pos := ast.Position{
-		Filename: "test.beancount",
-		Line:     2, // Error on the posting line
-		Column:   35,
+	parseErr := &parser.ParseError{
+		Pos: ast.Position{
+			Filename: "test.beancount",
+			Line:     2, // Error on the posting line
+			Column:   35,
+		},
+		Msg: "test error message",
 	}
 
-	renderer := NewErrorRenderer(nil)
-	output := renderer.renderWithSourceContext(pos, "test error message", ast.SplitSourceLines(sourceContent))
+	renderer := NewErrorRenderer(map[string][]byte{"test.beancount": []byte(sourceContent)})
+	output := renderer.Render(parseErr)
 
-	// Verify error message is included
 	assert.Contains(t, output, "test error message")
 
-	// Verify source lines are included
 	assert.Contains(t, output, "Expenses:Food")
 
-	// Verify caret is present
 	assert.Contains(t, output, "^")
 
 	// Count lines to verify context range
@@ -135,44 +121,6 @@ func TestCaretPaddingUsesDisplayWidth(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, caretPadding(tt.line, tt.byteColumn))
-		})
-	}
-}
-
-func TestErrorRenderer_RenderWithContext_AllDirectiveTypes(t *testing.T) {
-	date, _ := ast.NewDate("2024-01-15")
-
-	tests := []struct {
-		name      string
-		directive ast.Directive
-		contains  string
-	}{
-		{
-			name:      "commodity",
-			directive: ast.NewCommodity(date, "USD"),
-			contains:  "commodity USD",
-		},
-		{
-			name:      "price",
-			directive: ast.NewPrice(date, "HOOL", ast.NewAmount("500.00", "USD")),
-			contains:  "price HOOL",
-		},
-		{
-			name:      "event",
-			directive: ast.NewEvent(date, "location", "New York"),
-			contains:  "event",
-		},
-		{
-			name:      "custom",
-			directive: ast.NewCustom(date, "budget", nil),
-			contains:  "custom",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			output := directiveContext(tt.directive)
-			assert.Contains(t, output, tt.contains, "directive context should be rendered")
 		})
 	}
 }
@@ -243,18 +191,20 @@ func errorContexts(path, output string) map[int]string {
 }
 
 func TestErrorRenderer_RenderWithSourceContext_BoundsChecking(t *testing.T) {
-	// Test with error at the beginning of file
 	sourceContent := `2024-01-15 * "Test" "Description"
   Expenses:Food                     -10.00 USD`
 
-	pos := ast.Position{
-		Filename: "test.beancount",
-		Line:     1, // First line
-		Column:   10,
+	parseErr := &parser.ParseError{
+		Pos: ast.Position{
+			Filename: "test.beancount",
+			Line:     1, // First line
+			Column:   10,
+		},
+		Msg: "error",
 	}
 
-	renderer := NewErrorRenderer(nil)
-	output := renderer.renderWithSourceContext(pos, "error", ast.SplitSourceLines(sourceContent))
+	renderer := NewErrorRenderer(map[string][]byte{"test.beancount": []byte(sourceContent)})
+	output := renderer.Render(parseErr)
 
 	// Should not panic and should include source lines
 	assert.Contains(t, output, "2024-01-15")
@@ -418,8 +368,7 @@ func TestPositionedErrors(t *testing.T) {
 func TestCheckDirectoryReportsTheLoadError(t *testing.T) {
 	dir := t.TempDir()
 	_, stderr, err := runCommand(t, "check", dir)
-	var cmdErr *CommandError
-	assert.True(t, errors.As(err, &cmdErr), "got %v", err)
+	assert.IsError(t, err, ErrCommandFailed)
 	assert.Contains(t, stderr, "failed to read "+dir)
 	assert.NotContains(t, stderr, "error context")
 }

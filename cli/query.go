@@ -28,12 +28,10 @@ type QueryCmd struct {
 }
 
 func (cmd *QueryCmd) Run(ctx *kong.Context, globals *Globals) error {
-	if err := cmd.File.EnsureContents(); err != nil {
-		return err
-	}
 	queryText := strings.Join(cmd.Query, " ")
 
-	runCtx := context.Background()
+	runCtx, done := globals.start(ctx.Stderr)
+	defer done()
 
 	qctx, result, err := loadQueryContext(runCtx, ctx.Stderr, &cmd.File)
 	if err != nil {
@@ -45,7 +43,7 @@ func (cmd *QueryCmd) Run(ctx *kong.Context, globals *Globals) error {
 	// piped stdin is read as a single query, like bean-query. An empty
 	// query, given or piped, prints nothing (query.Run).
 	if len(cmd.Query) == 0 {
-		if cmd.File.Filename != "<stdin>" && term.IsTerminal(int(os.Stdin.Fd())) {
+		if !cmd.File.IsStdin() && term.IsTerminal(int(os.Stdin.Fd())) {
 			return runShell(runCtx, qctx, format, cmd.Numberify, os.Stdin, ctx.Stdout, ctx.Stderr, result.Ledger.Diagnostics(), newLedgerErrorRenderer(result))
 		}
 		piped, err := io.ReadAll(os.Stdin)
@@ -73,7 +71,11 @@ func (cmd *QueryCmd) Run(ctx *kong.Context, globals *Globals) error {
 // stderr, and the rest of the ledger is queried. A load that cannot go on
 // is reported on stderr as a failed command.
 func loadQueryContext(ctx context.Context, stderr io.Writer, file *FileOrStdin) (*query.Context, *ledgerload.Result, error) {
-	result, err := ledgerload.Load(ctx, file.Source())
+	src, err := file.Source()
+	if err != nil {
+		return nil, nil, err
+	}
+	result, err := ledgerload.Load(ctx, src)
 	if err != nil {
 		return nil, nil, file.reportLoadFailure(stderr, loadFailureBare, err)
 	}
@@ -129,7 +131,7 @@ func reportQueryError(stderr io.Writer, err error) error {
 		return err
 	}
 	_, _ = fmt.Fprintln(stderr, queryErr.Report())
-	return NewCommandError(1)
+	return ErrCommandFailed
 }
 
 // runShell is the interactive query REPL: one query per line, with help,

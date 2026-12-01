@@ -97,9 +97,7 @@ func TestFormatInPlaceLeavesAFileThatFailsToParse(t *testing.T) {
 	good := writeLedger(t, dir, "good.beancount", unformatted)
 
 	_, stderr, err := runCommand(t, "format", "-i", bad, good)
-	var cmdErr *CommandError
-	assert.True(t, errors.As(err, &cmdErr), "%v", err)
-	assert.Equal(t, 1, cmdErr.ExitCode())
+	assert.IsError(t, err, ErrCommandFailed)
 	assert.Contains(t, stderr, "parse error")
 	assert.Equal(t, "this is bad\n", readLedger(t, bad))
 	assert.Equal(t, formatted, readLedger(t, good))
@@ -118,9 +116,7 @@ func TestCheckJSON(t *testing.T) {
 	// bean-check --json's bytes: the message without its location, and the
 	// file's absolute path and line.
 	stdout, _, err = runCommand(t, "check", "--json", bad)
-	var cmdErr *CommandError
-	assert.True(t, errors.As(err, &cmdErr), "%v", err)
-	assert.Equal(t, 1, cmdErr.ExitCode())
+	assert.IsError(t, err, ErrCommandFailed)
 	assert.Equal(t, `{"errors": [{"message": "Invalid reference to unknown account 'Assets:B'", "filename": `+pythonJSONString(bad)+`, "lineno": 2}]}`+"\n", stdout)
 }
 
@@ -170,7 +166,6 @@ func TestCheckJSONMissingFile(t *testing.T) {
 
 	// Like bean-check --json, which blames <load>:0.
 	stdout, _, err := runCommand(t, "check", "--json", path)
-	var cmdErr *CommandError
-	assert.True(t, errors.As(err, &cmdErr), "%v", err)
+	assert.IsError(t, err, ErrCommandFailed)
 	assert.Equal(t, `{"errors": [{"message": `+pythonJSONString(`File "`+path+`" does not exist`)+`, "filename": "<load>", "lineno": 0}]}`+"\n", stdout)
 }

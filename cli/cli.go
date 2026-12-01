@@ -10,6 +10,7 @@ import (
 	"github.com/alecthomas/kong"
 	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
+	"golang.org/x/term"
 
 	"github.com/robinvdvleuten/beancount/loader"
 )
@@ -49,8 +50,8 @@ func printInfof(w io.Writer, format string, args ...any) {
 
 // promptYesNo prompts the user with a yes/no question.
 // Returns false by default if stdin is not a terminal.
-func promptYesNo(ctx *kong.Context, question string) (bool, error) {
-	if !isTerminal() {
+func promptYesNo(question string) (bool, error) {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return false, nil
 	}
 
@@ -69,86 +70,30 @@ func promptYesNo(ctx *kong.Context, question string) (bool, error) {
 	return confirm, nil
 }
 
-func isTerminal() bool {
-	fileInfo, err := os.Stdin.Stat()
-	if err != nil {
-		return false
-	}
-	return (fileInfo.Mode() & os.ModeCharDevice) != 0
-}
-
-// FileOrStdin accepts either a file path or "-" for stdin.
-// For stdin: Filename="<stdin>", Contents populated.
-// For files: Filename set, Contents nil (read by loader).
+// FileOrStdin is a ledger argument: a file path, or stdin when it is "-"
+// or left out.
 type FileOrStdin struct {
+	// Filename is the argument as given.
 	Filename string
-	Contents []byte
 
-	// missing is why the file cannot be read, which EnsureContents returns.
-	missing error
+	stdin     []byte
+	stdinRead bool
 }
 
 // Decode implements kong.MapperValue.
 func (f *FileOrStdin) Decode(ctx *kong.DecodeContext) error {
-	var filename string
-	if err := ctx.Scan.PopValueInto("filename", &filename); err != nil {
-		return err
-	}
-
-	if filename == "-" || filename == "" {
-		contents, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return fmt.Errorf("failed to read from stdin: %w", err)
-		}
-		f.Filename = "<stdin>"
-		f.Contents = contents
-		return nil
-	}
-
-	f.Filename = filename
-	f.Contents = nil
-	if _, err := os.Stat(filename); err != nil {
-		f.missing = err
-	}
-
-	return nil
+	return ctx.Scan.PopValueInto("filename", &f.Filename)
 }
 
-// EnsureContents populates Contents from stdin if Filename is empty, and
-// reports a file that cannot be read.
-func (f *FileOrStdin) EnsureContents() error {
-	if f.missing != nil {
-		return f.missing
-	}
-	if f.Filename == "" {
-		contents, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return fmt.Errorf("failed to read from stdin: %w", err)
-		}
-		f.Filename = "<stdin>"
-		f.Contents = contents
-	}
-	return nil
+// IsStdin reports whether the ledger is read from stdin.
+func (f *FileOrStdin) IsStdin() bool {
+	return f.Filename == "" || f.Filename == "-"
 }
 
-// GetSourceContent returns source content for error formatting.
-func (f *FileOrStdin) GetSourceContent() ([]byte, error) {
-	if f.Filename == "<stdin>" {
-		return f.Contents, nil
-	}
-	return os.ReadFile(f.Filename)
-}
-
-// errorRenderer returns a renderer that shows errors in content, the text
-// of this file, under the filename LoadResult gives its positions.
-func (f *FileOrStdin) errorRenderer(content []byte) *ErrorRenderer {
-	return NewErrorRenderer(map[string][]byte{f.GetAbsoluteFilename(): content})
-}
-
-// GetAbsoluteFilename returns the absolute path, or for stdin /dev/stdin,
-// the file it loads as (loader.Stdin).
-func (f *FileOrStdin) GetAbsoluteFilename() string {
-	if f.Filename == "<stdin>" {
+// path returns the file the ledger loads as: its absolute path, or for
+// stdin /dev/stdin (loader.Stdin).
+func (f *FileOrStdin) path() string {
+	if f.IsStdin() {
 		return loader.Stdin(nil).Path
 	}
 	absPath, err := filepath.Abs(f.Filename)
@@ -159,11 +104,45 @@ func (f *FileOrStdin) GetAbsoluteFilename() string {
 }
 
 // Source returns what the loader reads: the file at its absolute path, or
-// what was read from stdin, which loads like bean-check /dev/stdin
-// (loader.Stdin).
-func (f *FileOrStdin) Source() loader.Source {
-	if f.Filename == "<stdin>" {
-		return loader.Stdin(f.Contents)
+// stdin, read on the first call, which loads like bean-check /dev/stdin
+// (loader.Stdin). Its error is a file that does not exist or stdin that
+// cannot be read.
+func (f *FileOrStdin) Source() (loader.Source, error) {
+	if !f.IsStdin() {
+		if _, err := os.Stat(f.Filename); err != nil {
+			return loader.Source{}, err
+		}
+		return loader.Source{Path: f.path()}, nil
 	}
-	return loader.Source{Path: f.GetAbsoluteFilename()}
+	contents, err := f.readStdin()
+	if err != nil {
+		return loader.Source{}, err
+	}
+	return loader.Stdin(contents), nil
+}
+
+// readStdin returns all of stdin, read on the first call.
+func (f *FileOrStdin) readStdin() ([]byte, error) {
+	if !f.stdinRead {
+		contents, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read from stdin: %w", err)
+		}
+		f.stdin, f.stdinRead = contents, true
+	}
+	return f.stdin, nil
+}
+
+// content returns the ledger's text: stdin, or the file.
+func (f *FileOrStdin) content() ([]byte, error) {
+	if f.IsStdin() {
+		return f.readStdin()
+	}
+	return os.ReadFile(f.Filename)
+}
+
+// errorRenderer returns a renderer that shows errors in content, the text
+// of this file, under the filename LoadResult gives its positions.
+func (f *FileOrStdin) errorRenderer(content []byte) *ErrorRenderer {
+	return NewErrorRenderer(map[string][]byte{f.path(): content})
 }

@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/alecthomas/kong"
@@ -26,34 +25,23 @@ type LexCmd struct {
 
 // Run executes the lex command.
 func (cmd *LexCmd) Run(ctx *kong.Context, globals *Globals) error {
-	if err := cmd.File.EnsureContents(); err != nil {
+	if _, err := cmd.File.Source(); err != nil {
 		return err
 	}
-
-	// Get source content for lexing
-	content, err := cmd.File.GetSourceContent()
+	content, err := cmd.File.content()
 	if err != nil {
 		return fmt.Errorf("failed to read file: %w", err)
 	}
 
-	// Create lexer and scan all tokens
-	lexer := parser.NewLexer(content, cmd.File.Filename)
-	tokens, err := lexer.ScanAll()
-	if err != nil {
-		return fmt.Errorf("failed to lex file: %w", err)
-	}
+	tokens := parser.NewLexer(content).ScanAll()
 
-	// Display tokens in the format: TYPE line:col "content"
 	for _, token := range tokens {
-		// Skip EOF token for clean output
 		if token.Type == parser.EOF {
 			continue
 		}
 
-		// Get the token content
 		content := token.String(content)
 
-		// Format: TYPE line:col "content"
 		_, _ = fmt.Fprintf(ctx.Stdout, "%-10s %d:%d    %q\n",
 			token.Type.String(),
 			token.Line,
@@ -71,16 +59,18 @@ type MissingOpenCmd struct {
 }
 
 // Run executes the missing_open command.
-func (cmd *MissingOpenCmd) Run(ctx *kong.Context) error {
-	if err := cmd.File.EnsureContents(); err != nil {
+func (cmd *MissingOpenCmd) Run(ctx *kong.Context, globals *Globals) error {
+	src, err := cmd.File.Source()
+	if err != nil {
 		return err
 	}
 
-	runCtx := context.Background()
+	runCtx, done := globals.start(ctx.Stderr)
+	defer done()
 	// Like bean-doctor, the ledger's load and validation errors are not
 	// reported: a directive that fails validation is still applied, and so
 	// still uses its accounts.
-	result, err := ledgerload.Load(runCtx, cmd.File.Source())
+	result, err := ledgerload.Load(runCtx, src)
 	if err != nil {
 		return cmd.File.reportLoadFailure(ctx.Stderr, loadFailureLabelled, err)
 	}

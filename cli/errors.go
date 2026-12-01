@@ -75,11 +75,11 @@ func printLoadFailure(stderr io.Writer, renderer *ErrorRenderer, layout loadFail
 // it cannot be read (a directory, say), and returns the command's failure.
 func (f *FileOrStdin) reportLoadFailure(stderr io.Writer, layout loadFailureLayout, err error) error {
 	renderer := NewErrorRenderer(nil)
-	if source, readErr := f.GetSourceContent(); readErr == nil {
+	if source, readErr := f.content(); readErr == nil {
 		renderer = f.errorRenderer(source)
 	}
 	printLoadFailure(stderr, renderer, layout, err)
-	return NewCommandError(1)
+	return ErrCommandFailed
 }
 
 // Render formats a single error with styling and context: like bean-check,
@@ -97,9 +97,6 @@ func (r *ErrorRenderer) Render(err error) string {
 	if e, ok := err.(*parser.ParseError); ok {
 		if lines, ok := r.sourceLines(e.Pos.Filename); ok {
 			return r.renderWithSourceContext(e.Pos, e.Error(), lines)
-		}
-		if e.SourceRange.Source != nil {
-			return r.renderWithSourceContext(e.Pos, e.Error(), ast.SplitSourceLines(string(e.SourceRange.Source)))
 		}
 	}
 

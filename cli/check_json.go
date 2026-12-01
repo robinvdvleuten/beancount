@@ -14,14 +14,10 @@ import (
 // checkJSONErrors returns the errors check --json prints: those of the
 // loaded ledger, or a load that fails as its one error.
 func checkJSONErrors(result *ledgerload.Result, loadErr error) []error {
-	switch joined := loadErr.(type) {
-	case nil:
-		return diagnostic.Errors(result.Diagnostics())
-	case interface{ Unwrap() []error }:
-		return joined.Unwrap()
-	default:
+	if loadErr != nil {
 		return []error{loadErr}
 	}
+	return diagnostic.Errors(result.Diagnostics())
 }
 
 // writeJSONErrors prints errs as bean-check --json does: {"errors": [...]}
@@ -41,7 +37,7 @@ func writeJSONErrors(stdout io.Writer, errs []error) error {
 		return fmt.Errorf("failed to write JSON: %w", err)
 	}
 	if len(errs) > 0 {
-		return NewCommandError(1)
+		return ErrCommandFailed
 	}
 	return nil
 }

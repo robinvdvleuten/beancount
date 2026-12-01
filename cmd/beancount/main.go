@@ -1,7 +1,8 @@
 package main
 
 import (
-	stdErrors "errors"
+	"cmp"
+	"errors"
 	"fmt"
 	"os"
 
@@ -25,13 +26,17 @@ var (
 )
 
 func main() {
-	// Set version information in cli package
-	cli.Version = Version
-	cli.CommitSHA = CommitSHA
+	cliStruct.BuildVersion = cmp.Or(Version, "dev")
+	cliStruct.BuildCommit = cmp.Or(CommitSHA, "local")
+
+	version := cliStruct.BuildVersion
+	if CommitSHA != "" {
+		version = fmt.Sprintf("%s (%s)", version, CommitSHA)
+	}
 
 	ctx := kong.Parse(&cliStruct,
 		kong.Vars{
-			"version": buildVersion(),
+			"version": version,
 		},
 		kong.Name("beancount"),
 		kong.Description("A beancount file parser and formatter."),
@@ -41,21 +46,10 @@ func main() {
 
 	err := ctx.Run()
 
-	// Handle CommandError for centralized exit code management
-	var cmdErr *cli.CommandError
-	if stdErrors.As(err, &cmdErr) {
-		os.Exit(cmdErr.ExitCode())
+	// The command has reported its failure already.
+	if errors.Is(err, cli.ErrCommandFailed) {
+		os.Exit(1)
 	}
 
 	ctx.FatalIfErrorf(err)
-}
-
-func buildVersion() string {
-	if Version == "" {
-		Version = "dev"
-	}
-	if CommitSHA == "" {
-		return Version
-	}
-	return fmt.Sprintf("%s (%s)", Version, CommitSHA)
 }
