@@ -152,6 +152,14 @@ func reduce(d decimal.Decimal, limit int32) decimal.Decimal {
 	return decimal.NewFromBigInt(coefficient, exponent)
 }
 
+// Fixed renders d like Python's format(d, "f"): every digit of its
+// exponent and no exponent notation, so 2500.00 and a -4.50 residual keep
+// their trailing zeros. It is how beancount writes a number without a
+// display context, and tolerance inference reads the digits back.
+func Fixed(d decimal.Decimal) string {
+	return d.StringFixed(max(-d.Exponent(), 0))
+}
+
 // String renders d like Python's str(Decimal): plain notation when the
 // exponent is at most zero and the adjusted exponent (that of the leading
 // digit) is at least -6, scientific notation otherwise (1E-7,

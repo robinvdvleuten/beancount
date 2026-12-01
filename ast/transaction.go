@@ -113,15 +113,14 @@ type TransactionBodyItem struct {
 //	Expenses:Groceries              45.60 USD              ; Simple posting
 //	Assets:Checking                                        ; Inferred amount
 type Posting struct {
-	pos         Position
-	Flag        string
-	Account     Account
-	Amount      *Amount
-	Cost        *Cost
-	PriceMarker string // Matches @ price marker (grammar only, always empty)
-	PriceTotal  bool   // Captures presence of second @ for total price
-	Price       *Amount
-	Inferred    bool // True if Amount was inferred by the ledger (not parsed)
+	pos        Position
+	Flag       string
+	Account    Account
+	Amount     *Amount
+	Cost       *Cost
+	PriceTotal bool // Captures presence of second @ for total price
+	Price      *Amount
+	Inferred   bool // True if Amount was inferred by the ledger (not parsed)
 	// Automatic is true when Booking interpolated one of the posting's
 	// numbers (units, cost or price), where beancount marks the posting
 	// with its __automatic__ metadata.

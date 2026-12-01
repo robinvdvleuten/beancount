@@ -37,6 +37,12 @@ func (s RawString) HasRaw() bool {
 	return s.Raw != ""
 }
 
+// Written reports whether the string was written at all: one read from
+// source keeps its token, so "" is written and a string left out is not.
+func (s RawString) Written() bool {
+	return s.Raw != "" || s.Value != ""
+}
+
 // IsEmpty returns true if the string has no value.
 func (s RawString) IsEmpty() bool {
 	return s.Value == ""
@@ -65,11 +71,6 @@ type Amount struct {
 	Raw      string // Original token including thousands separators (e.g., "1,234.56")
 	Value    string // Canonical value with commas stripped (e.g., "1234.56")
 	Currency string
-}
-
-// HasRaw returns true if the raw token is available for formatting.
-func (a *Amount) HasRaw() bool {
-	return a != nil && a.Raw != ""
 }
 
 // Cost represents the cost basis specification for a posting, used primarily for tracking
@@ -140,15 +141,14 @@ func (c *Cost) HasNumber() bool {
 //	Expenses:Home:Rent
 type Account string
 
-func (a *Account) Capture(values []string) error {
-	parts := strings.Split(values[0], ":")
+// validateAccount checks name against beancount's account pattern.
+func validateAccount(name string) error {
+	parts := strings.Split(name, ":")
 
-	// Validate structure: must have at least type:name format
 	if len(parts) < 2 {
-		return fmt.Errorf("account must have at least two segments: %s", values[0])
+		return fmt.Errorf("account must have at least two segments: %s", name)
 	}
 
-	// Validate first segment (account type) - must be a valid identifier
 	// The parser checks the type against the account names its name_*
 	// options put in effect on the account's line.
 	if !isValidAccountType(parts[0]) {
@@ -164,7 +164,6 @@ func (a *Account) Capture(values []string) error {
 		return fmt.Errorf("invalid account segment at position 1: %s", parts[1])
 	}
 
-	*a = Account(values[0])
 	return nil
 }
 
@@ -204,7 +203,7 @@ func (t AccountType) String() string {
 func (a Account) Root() string {
 	idx := strings.IndexByte(string(a), ':')
 	if idx == -1 {
-		// Single-segment account (shouldn't happen with valid Capture validation)
+		// Single-segment account, which validateAccount rejects
 		return string(a)
 	}
 	return string(a)[:idx]
@@ -279,19 +278,6 @@ func IsValidDateLiteral(value []byte) bool {
 	return ok
 }
 
-// IsDateLiteralShape reports whether value has the YYYY-MM-DD or YYYY/MM/DD shape.
-func IsDateLiteralShape(value []byte) bool {
-	if len(value) != 10 {
-		return false
-	}
-	sep := value[4]
-	return asciiDigits(value[0:4]) &&
-		(sep == '-' || sep == '/') &&
-		asciiDigits(value[5:7]) &&
-		value[7] == sep &&
-		asciiDigits(value[8:10])
-}
-
 // DateLiteralLen returns the length of the date literal value starts with,
 // as beancount's lexer reads one: four or more digits, then twice a '-' or
 // a '/' and one or more digits. So 2020-1-2, 2020/01-02 and 2020-010-02
@@ -352,26 +338,6 @@ func parseDateLiteral(value []byte) (time.Time, bool) {
 	return t, true
 }
 
-func asciiDigits(value []byte) bool {
-	for _, b := range value {
-		if b < '0' || b > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func (d *Date) Capture(values []string) error {
-	if len(values) == 0 {
-		return fmt.Errorf("invalid date: ")
-	}
-	if t, ok := parseDateLiteral([]byte(values[0])); ok {
-		d.Time = t
-		return nil
-	}
-	return fmt.Errorf("invalid date: %s", values[0])
-}
-
 // IsZero returns true if the Date is nil or represents the zero time.
 // This method is nil-safe to prevent panics when repr or other libraries
 // check if fields are zero-valued.
@@ -408,24 +374,12 @@ func (d *Date) String() string {
 // Example: 2014-05-05 * "Payment" ^trip-to-europe
 type Link string
 
-func (l *Link) Capture(values []string) error {
-	// Lexer guarantees format \^[A-Za-z0-9_-]+, so we can skip first character
-	*l = Link(values[0][1:])
-	return nil
-}
-
 // Tag represents a hashtag starting with #, used to categorize and filter transactions.
 // Tags are commonly used for budgeting categories, projects, or any other classification
 // scheme. Multiple tags can be attached to a single transaction.
 //
 // Example: 2014-05-05 * "Dinner" #dining #entertainment
 type Tag string
-
-func (t *Tag) Capture(values []string) error {
-	// Lexer guarantees format #[A-Za-z0-9_-]+, so we can skip first character
-	*t = Tag(values[0][1:])
-	return nil
-}
 
 // MetadataValue represents a typed value that can be stored in metadata. Beancount supports
 // eight different value types: strings, dates, accounts, currencies, tags, links, numbers,

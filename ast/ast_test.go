@@ -154,8 +154,7 @@ func TestSortDirectives(t *testing.T) {
 		},
 	}
 
-	err := SortDirectives(tree)
-	assert.NoError(t, err)
+	tree.Directives.Sort()
 	assert.Equal(t, []Directive{
 		open,
 		balance,

@@ -8,16 +8,24 @@ package ast
 
 import (
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 )
 
-// Directives is a slice of Directive that implements sort.Interface.
+// Directives is a list of directives.
 type Directives []Directive
 
-func (d Directives) Len() int           { return len(d) }
-func (d Directives) Swap(i, j int)      { d[i], d[j] = d[j], d[i] }
-func (d Directives) Less(i, j int) bool { return compareDirectives(d[i], d[j]) < 0 }
+// Sort orders the directives for processing (compareDirectives). It is
+// stable, like Python's sorted in beancount: a price a plugin inserted
+// after its transaction stays after it.
+func (d Directives) Sort() {
+	// A ledger is usually written in order, and checking is cheaper than
+	// sorting.
+	if !slices.IsSortedFunc(d, compareDirectives) {
+		slices.SortStableFunc(d, compareDirectives)
+	}
+}
 
 // compareDirectives compares two directives by their date, then by type priority,
 // then by source position (line number). Returns -1 if a < b, 0 if a == b, 1 if a > b.
@@ -32,14 +40,12 @@ func (d Directives) Less(i, j int) bool { return compareDirectives(d[i], d[j]) <
 //  5. Close (processed last)
 //  6. Within the same priority, sort by line number
 func compareDirectives(a, b Directive) int {
-	// First compare by date
 	if a.Date().Before(b.Date().Time) {
 		return -1
 	} else if a.Date().After(b.Date().Time) {
 		return 1
 	}
 
-	// Same date - compare by type priority
 	aPriority := directiveTypePriority(a)
 	bPriority := directiveTypePriority(b)
 	if aPriority < bPriority {
@@ -48,7 +54,6 @@ func compareDirectives(a, b Directive) int {
 		return 1
 	}
 
-	// Same date and type - compare by line number to preserve source order
 	aLine := getDirectiveLine(a)
 	bLine := getDirectiveLine(b)
 	if aLine < bLine {
@@ -60,7 +65,6 @@ func compareDirectives(a, b Directive) int {
 	return 0
 }
 
-// getDirectiveLine extracts the line number from a directive for stable sorting.
 func getDirectiveLine(d Directive) int {
 	return d.Position().Line
 }
@@ -98,8 +102,6 @@ type AST struct {
 	// DroppedAmounts are the amounts read in directives a syntax error
 	// dropped, which like beancount's still count towards display precision.
 	DroppedAmounts []*Amount
-
-	pushPopApplied bool
 }
 
 // WithMetadata is an interface for AST nodes that can have metadata attached.
@@ -121,10 +123,6 @@ func (w *withMetadata) GetMetadata() []*Metadata { return w.Metadata }
 
 // SetMetadata replaces the metadata.
 func (w *withMetadata) SetMetadata(m []*Metadata) { w.Metadata = m }
-
-func (w *withMetadata) HasMetadata() bool {
-	return len(w.Metadata) > 0
-}
 
 // Directive is the interface implemented by all Beancount directive types.
 type Directive interface {
@@ -180,13 +178,6 @@ func (e *PushPopError) GetPosition() Position { return e.Pos }
 // key; it returns an error for each pop of something not pushed and each
 // push still open at the end, which beancount reports per file.
 func ApplyPushPopDirectives(ast *AST) []error {
-	if ast.pushPopApplied {
-		return nil
-	}
-
-	ast.pushPopApplied = true
-
-	// Collect all positioned items
 	var items []positionedItem
 
 	for i := range ast.Directives {
@@ -212,7 +203,6 @@ func ApplyPushPopDirectives(ast *AST) []error {
 		items = append(items, positionedItem{pos: pm.Position(), popmeta: pm})
 	}
 
-	// Sort by file position
 	slices.SortFunc(items, func(a, b positionedItem) int {
 		if a.pos.Line != b.pos.Line {
 			if a.pos.Line < b.pos.Line {
@@ -241,7 +231,6 @@ func ApplyPushPopDirectives(ast *AST) []error {
 	var metadataKeys []string // push order of keys, for deterministic output
 	var errs []error
 
-	// Process items in file order
 	for _, item := range items {
 		switch {
 		case item.pushtag != nil:
@@ -339,9 +328,25 @@ func pushedTagsTarget(d Directive) *[]Tag {
 	return nil
 }
 
-// MarkPushPopDirectivesApplied marks a tree as already containing derived push/pop effects.
-func MarkPushPopDirectivesApplied(ast *AST) {
-	ast.pushPopApplied = true
+// Undated yields the tree's nodes that are no dated directive, comment or
+// blank line: its options, includes, plugins, and pushes and pops of tags
+// and metadata, list by list.
+func (t *AST) Undated() iter.Seq[Positioned] {
+	return func(yield func(Positioned) bool) {
+		_ = yieldAll(yield, t.Options) && yieldAll(yield, t.Includes) && yieldAll(yield, t.Plugins) &&
+			yieldAll(yield, t.Pushtags) && yieldAll(yield, t.Poptags) &&
+			yieldAll(yield, t.Pushmetas) && yieldAll(yield, t.Popmetas)
+	}
+}
+
+// yieldAll yields each node and reports whether to go on.
+func yieldAll[T Positioned](yield func(Positioned) bool, nodes []T) bool {
+	for _, n := range nodes {
+		if !yield(n) {
+			return false
+		}
+	}
+	return true
 }
 
 // LinesWithMultipleItems returns a set of line numbers (1-indexed) that contain
@@ -358,27 +363,8 @@ func MarkPushPopDirectivesApplied(ast *AST) {
 func LinesWithMultipleItems(tree *AST) map[int]bool {
 	lineCounts := make(map[int]int)
 
-	// Count items on each line
-	for _, opt := range tree.Options {
-		lineCounts[opt.Position().Line]++
-	}
-	for _, inc := range tree.Includes {
-		lineCounts[inc.Position().Line]++
-	}
-	for _, plugin := range tree.Plugins {
-		lineCounts[plugin.Position().Line]++
-	}
-	for _, tag := range tree.Pushtags {
-		lineCounts[tag.Position().Line]++
-	}
-	for _, tag := range tree.Poptags {
-		lineCounts[tag.Position().Line]++
-	}
-	for _, meta := range tree.Pushmetas {
-		lineCounts[meta.Position().Line]++
-	}
-	for _, meta := range tree.Popmetas {
-		lineCounts[meta.Position().Line]++
+	for node := range tree.Undated() {
+		lineCounts[node.Position().Line]++
 	}
 	for _, dir := range tree.Directives {
 		lineCounts[dir.Position().Line]++
@@ -390,7 +376,6 @@ func LinesWithMultipleItems(tree *AST) map[int]bool {
 		lineCounts[blank.Position().Line]++
 	}
 
-	// Build set of lines with multiple items
 	result := make(map[int]bool)
 	for line, count := range lineCounts {
 		if count > 1 {
@@ -399,30 +384,6 @@ func LinesWithMultipleItems(tree *AST) map[int]bool {
 	}
 
 	return result
-}
-
-// isSorted checks if directives are already sorted by date.
-func isSorted(d Directives) bool {
-	for i := 1; i < len(d); i++ {
-		if d.Less(i, i-1) {
-			return false
-		}
-	}
-	return true
-}
-
-// SortDirectives sorts all directives by their parsed date for semantic processing.
-func SortDirectives(ast *AST) error {
-	// Skip sorting if already sorted (common case for well-maintained files)
-	if isSorted(ast.Directives) {
-		return nil
-	}
-
-	// A stable sort keeps directives that compare equal in their current
-	// order, like Python's sorted in beancount: a price a plugin inserted
-	// after its transaction stays after it.
-	slices.SortStableFunc(ast.Directives, compareDirectives)
-	return nil
 }
 
 // withPushedMetadata returns a transaction's metadata as beancount builds it:

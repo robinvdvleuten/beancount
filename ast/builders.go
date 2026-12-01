@@ -7,6 +7,7 @@
 package ast
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
@@ -14,10 +15,6 @@ import (
 // NewAmount creates a new Amount with the given value and currency.
 // The value should be a decimal string (e.g., "100.50", "-42.00").
 // No validation is performed on the value or currency.
-//
-// Example:
-//
-//	amount := ast.NewAmount("45.60", "USD")
 func NewAmount(value, currency string) *Amount {
 	return &Amount{
 		Value:    value,
@@ -29,10 +26,6 @@ func NewAmount(value, currency string) *Amount {
 // The raw value preserves formatting from the source (e.g., "1,234.56"), while the value
 // is the canonical form with commas stripped (e.g., "1234.56").
 // Use this in the parser when the raw token is available for perfect round-trip formatting.
-//
-// Example:
-//
-//	amount := ast.NewAmountWithRaw("1,234.56", "1234.56", "USD")
 func NewAmountWithRaw(raw, value, currency string) *Amount {
 	return &Amount{
 		Raw:      raw,
@@ -43,27 +36,16 @@ func NewAmountWithRaw(raw, value, currency string) *Amount {
 
 // NewDate parses a date string in YYYY-MM-DD format and returns a Date.
 // Returns an error if the string cannot be parsed as a valid date.
-//
-// Example:
-//
-//	date, err := ast.NewDate("2024-01-15")
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
 func NewDate(s string) (*Date, error) {
-	d := &Date{}
-	if err := d.Capture([]string{s}); err != nil {
-		return nil, err
+	t, ok := parseDateLiteral([]byte(s))
+	if !ok {
+		return nil, fmt.Errorf("invalid date: %s", s)
 	}
-	return d, nil
+	return &Date{Time: t}, nil
 }
 
 // NewDateFromTime creates a Date from a time.Time value.
 // The time is truncated to just the date portion (year, month, day).
-//
-// Example:
-//
-//	date := ast.NewDateFromTime(time.Now())
 func NewDateFromTime(t time.Time) *Date {
 	return &Date{Time: t}
 }
@@ -75,28 +57,15 @@ func NewDateFromTime(t time.Time) *Date {
 //   - Subsequent segments must start with uppercase letter or digit
 //
 // Returns an error if the account name is invalid.
-//
-// Example:
-//
-//	account, err := ast.NewAccount("Assets:US:BofA:Checking")
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
 func NewAccount(name string) (Account, error) {
-	var account Account
-	if err := account.Capture([]string{name}); err != nil {
+	if err := validateAccount(name); err != nil {
 		return "", err
 	}
-	return account, nil
+	return Account(name), nil
 }
 
 // NewLink creates a Link from the given name.
 // If the name starts with ^, it is stripped. Otherwise the name is used as-is.
-//
-// Example:
-//
-//	link := ast.NewLink("invoice-2024-001")  // Can omit ^
-//	link := ast.NewLink("^invoice-2024-001") // Or include it
 func NewLink(name string) Link {
 	name = strings.TrimPrefix(name, "^")
 	return Link(name)
@@ -104,11 +73,6 @@ func NewLink(name string) Link {
 
 // NewTag creates a Tag from the given name.
 // If the name starts with #, it is stripped. Otherwise the name is used as-is.
-//
-// Example:
-//
-//	tag := ast.NewTag("groceries")  // Can omit #
-//	tag := ast.NewTag("#groceries") // Or include it
 func NewTag(name string) Tag {
 	name = strings.TrimPrefix(name, "#")
 	return Tag(name)
@@ -116,10 +80,6 @@ func NewTag(name string) Tag {
 
 // NewMetadata creates a Metadata key-value pair with a string value.
 // The key should be a valid identifier, and the value can be any string.
-//
-// Example:
-//
-//	meta := ast.NewMetadata("invoice", "INV-2024-001")
 func NewMetadata(key, value string) *Metadata {
 	rawStr := NewRawString(value)
 	return &Metadata{
@@ -135,18 +95,6 @@ type TransactionOption func(*Transaction)
 
 // NewTransaction creates a new Transaction with the given date and narration.
 // Additional fields can be set using functional options.
-//
-// Example:
-//
-//	txn := ast.NewTransaction(date, "Buy groceries",
-//	    ast.WithFlag("*"),
-//	    ast.WithPayee("Whole Foods"),
-//	    ast.WithTags("food", "shopping"),
-//	    ast.WithPostings(
-//	        ast.NewPosting(expensesAccount, ast.WithAmount("45.60", "USD")),
-//	        ast.NewPosting(checkingAccount),
-//	    ),
-//	)
 func NewTransaction(date *Date, narration string, opts ...TransactionOption) *Transaction {
 	txn := &Transaction{
 		date:      date,
@@ -215,13 +163,6 @@ type PostingOption func(*Posting)
 
 // NewPosting creates a new Posting for the given account.
 // Additional fields can be set using functional options.
-//
-// Example:
-//
-//	posting := ast.NewPosting(account,
-//	    ast.WithAmount("100.00", "USD"),
-//	    ast.WithCost(ast.NewCost(ast.NewAmount("1.35", "EUR"))),
-//	)
 func NewPosting(account Account, opts ...PostingOption) *Posting {
 	posting := &Posting{
 		Account: account,
@@ -277,10 +218,6 @@ func WithPostingFlag(flag string) PostingOption {
 }
 
 // NewCost creates a Cost specification with just an amount (per-unit cost).
-//
-// Example:
-//
-//	cost := ast.NewCost(ast.NewAmount("518.73", "USD"))
 func NewCost(amount *Amount) *Cost {
 	return &Cost{
 		Amount: amount,
@@ -288,11 +225,6 @@ func NewCost(amount *Amount) *Cost {
 }
 
 // NewCostWithDate creates a Cost specification with an amount and acquisition date.
-//
-// Example:
-//
-//	date, _ := ast.NewDate("2024-01-15")
-//	cost := ast.NewCostWithDate(ast.NewAmount("518.73", "USD"), date)
 func NewCostWithDate(amount *Amount, date *Date) *Cost {
 	return &Cost{
 		Amount: amount,
@@ -302,11 +234,6 @@ func NewCostWithDate(amount *Amount, date *Date) *Cost {
 
 // NewCostWithLabel creates a Cost specification with an amount, date, and label.
 // The label helps identify specific lots for capital gains calculations.
-//
-// Example:
-//
-//	date, _ := ast.NewDate("2024-01-15")
-//	cost := ast.NewCostWithLabel(ast.NewAmount("518.73", "USD"), date, "first-lot")
 func NewCostWithLabel(amount *Amount, date *Date, label string) *Cost {
 	return &Cost{
 		Amount: amount,
@@ -324,12 +251,6 @@ func NewEmptyCost() *Cost {
 // NewOpen creates an Open directive for an account.
 // The constraintCurrencies parameter can be nil for no currency constraints.
 // The bookingMethod parameter can be empty for the configured default booking method.
-//
-// Example:
-//
-//	date, _ := ast.NewDate("2024-01-01")
-//	account, _ := ast.NewAccount("Assets:US:BofA:Checking")
-//	open := ast.NewOpen(date, account, []string{"USD"}, "")
 func NewOpen(date *Date, account Account, constraintCurrencies []string, bookingMethod string) *Open {
 	return &Open{
 		date:                 date,
@@ -340,12 +261,6 @@ func NewOpen(date *Date, account Account, constraintCurrencies []string, booking
 }
 
 // NewClose creates a Close directive for an account.
-//
-// Example:
-//
-//	date, _ := ast.NewDate("2024-12-31")
-//	account, _ := ast.NewAccount("Liabilities:CreditCard:OldCard")
-//	close := ast.NewClose(date, account)
 func NewClose(date *Date, account Account) *Close {
 	return &Close{
 		date:    date,
@@ -354,12 +269,6 @@ func NewClose(date *Date, account Account) *Close {
 }
 
 // NewBalance creates a Balance assertion directive.
-//
-// Example:
-//
-//	date, _ := ast.NewDate("2024-01-31")
-//	account, _ := ast.NewAccount("Assets:Checking")
-//	balance := ast.NewBalance(date, account, ast.NewAmount("1250.00", "USD"))
 func NewBalance(date *Date, account Account, amount *Amount) *Balance {
 	return &Balance{
 		date:    date,
@@ -369,13 +278,6 @@ func NewBalance(date *Date, account Account, amount *Amount) *Balance {
 }
 
 // NewPad creates a Pad directive to automatically balance an account.
-//
-// Example:
-//
-//	date, _ := ast.NewDate("2024-01-01")
-//	account, _ := ast.NewAccount("Assets:Checking")
-//	padAccount, _ := ast.NewAccount("Equity:Opening-Balances")
-//	pad := ast.NewPad(date, account, padAccount)
 func NewPad(date *Date, account, padAccount Account) *Pad {
 	return &Pad{
 		date:       date,
@@ -385,12 +287,6 @@ func NewPad(date *Date, account, padAccount Account) *Pad {
 }
 
 // NewDocument creates a Document directive linking a file to an account.
-//
-// Example:
-//
-//	date, _ := ast.NewDate("2024-01-15")
-//	account, _ := ast.NewAccount("Assets:Checking")
-//	doc := ast.NewDocument(date, account, "/path/to/statement.pdf")
 func NewDocument(date *Date, account Account, pathToDocument string) *Document {
 	return &Document{
 		date:           date,
@@ -400,11 +296,6 @@ func NewDocument(date *Date, account Account, pathToDocument string) *Document {
 }
 
 // NewCommodity creates a Commodity directive.
-//
-// Example:
-//
-//	date, _ := ast.NewDate("2024-01-01")
-//	commodity := ast.NewCommodity(date, "USD")
 func NewCommodity(date *Date, currency string) *Commodity {
 	return &Commodity{
 		date:     date,
@@ -413,11 +304,6 @@ func NewCommodity(date *Date, currency string) *Commodity {
 }
 
 // NewPrice creates a Price directive for a commodity.
-//
-// Example:
-//
-//	date, _ := ast.NewDate("2024-01-15")
-//	price := ast.NewPrice(date, "HOOL", ast.NewAmount("520.50", "USD"))
 func NewPrice(date *Date, commodity string, amount *Amount) *Price {
 	return &Price{
 		date:      date,
@@ -427,29 +313,10 @@ func NewPrice(date *Date, commodity string, amount *Amount) *Price {
 }
 
 // NewEvent creates an Event directive.
-//
-// Example:
-//
-//	date, _ := ast.NewDate("2024-01-01")
-//	event := ast.NewEvent(date, "location", "New York, USA")
 func NewEvent(date *Date, name, value string) *Event {
 	return &Event{
 		date:  date,
 		Name:  NewRawString(name),
 		Value: NewRawString(value),
-	}
-}
-
-// NewCustom creates a Custom directive.
-//
-// Example:
-//
-//	date, _ := ast.NewDate("2024-01-01")
-//	custom := ast.NewCustom(date, "fava-option", nil)
-func NewCustom(date *Date, typeName string, values []*CustomValue) *Custom {
-	return &Custom{
-		date:   date,
-		Type:   RawString{Value: typeName},
-		Values: values,
 	}
 }
