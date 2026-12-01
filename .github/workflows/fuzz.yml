@@ -14,58 +14,29 @@ permissions:
   contents: read
 
 jobs:
-  fuzz-parser:
+  fuzz:
     runs-on: ubuntu-latest
     permissions:
       contents: write
       issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - packages: ./parser
+            fuzz-regexp: FuzzParser
+          - packages: ./parser
+            fuzz-regexp: FuzzLexer
+          - packages: ./formatter
+            fuzz-regexp: FuzzFormatter
+          - packages: ./query/bql
+            fuzz-regexp: FuzzParseQuery
+    name: fuzz (${{ matrix.fuzz-regexp }})
     steps:
       - uses: jidicula/go-fuzz-action@ca499a56cc3e3aa7c221d30d8b525cfc6b52f185
         with:
-          packages: ./parser
+          packages: ${{ matrix.packages }}
           fuzz-time: 30s
-          fuzz-regexp: FuzzParser
-          fuzz-minimize-time: 1m
-          go-version: "1.26"
-
-  fuzz-lexer:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      issues: write
-    steps:
-      - uses: jidicula/go-fuzz-action@ca499a56cc3e3aa7c221d30d8b525cfc6b52f185
-        with:
-          packages: ./parser
-          fuzz-time: 30s
-          fuzz-regexp: FuzzLexer
-          fuzz-minimize-time: 1m
-          go-version: "1.26"
-
-  fuzz-formatter:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      issues: write
-    steps:
-      - uses: jidicula/go-fuzz-action@ca499a56cc3e3aa7c221d30d8b525cfc6b52f185
-        with:
-          packages: ./formatter
-          fuzz-time: 30s
-          fuzz-regexp: FuzzFormatter
-          fuzz-minimize-time: 1m
-          go-version: "1.26"
-
-  fuzz-query-parser:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      issues: write
-    steps:
-      - uses: jidicula/go-fuzz-action@ca499a56cc3e3aa7c221d30d8b525cfc6b52f185
-        with:
-          packages: ./query/bql
-          fuzz-time: 30s
-          fuzz-regexp: FuzzParseQuery
+          fuzz-regexp: ${{ matrix.fuzz-regexp }}
           fuzz-minimize-time: 1m
           go-version: "1.26"
