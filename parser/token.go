@@ -4,13 +4,11 @@ package parser
 type TokenType uint8
 
 const (
-	// Special tokens
 	EOF TokenType = iota
 	ILLEGAL
 	COMMENT // ; comment text
 	NEWLINE // blank line (whitespace only)
 
-	// Keywords - directive types
 	TXN       // txn
 	BALANCE   // balance
 	OPEN      // open
@@ -31,7 +29,6 @@ const (
 	PUSHMETA  // pushmeta
 	POPMETA   // popmeta
 
-	// Literals
 	DATE    // YYYY-MM-DD
 	ACCOUNT // Assets:Bank:Checking
 	STRING  // "quoted string"
@@ -40,12 +37,10 @@ const (
 	BOOL    // TRUE or FALSE, a keyword as in beancount v3's lexer, never a currency
 	NONE    // NULL, a keyword as in beancount v3's lexer, never a currency
 
-	// Special literals
 	TAG  // #tag
 	LINK // ^link
 	FLAG // transaction flag (#, &, ?, %); a capital letter flag is an IDENT
 
-	// Symbols
 	ASTERISK // *
 	EXCLAIM  // !
 	COLON    // :

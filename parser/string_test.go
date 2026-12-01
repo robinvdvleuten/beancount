@@ -259,12 +259,10 @@ func TestParseString(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			// Create a lexer to tokenize the input
-			l := NewLexer([]byte(tt.input), "test.beancount")
-			tokens, err := l.ScanAll()
-			assert.NoError(t, err)
-			interner := l.Interner()
+			l := NewLexer([]byte(tt.input))
+			tokens := l.ScanAll()
 
-			p := NewParser([]byte(tt.input), tokens, "test.beancount", interner)
+			p := newParser([]byte(tt.input), tokens, "test.beancount")
 			result, err := p.parseString()
 
 			if tt.expectError {

@@ -70,9 +70,8 @@ func TestLexerBasicTokens(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lexer := NewLexer([]byte(tt.input), "test")
-			tokens, err := lexer.ScanAll()
-			assert.NoError(t, err)
+			lexer := NewLexer([]byte(tt.input))
+			tokens := lexer.ScanAll()
 
 			assert.Equal(t, len(tt.want), len(tokens), "token count mismatch")
 
@@ -106,9 +105,8 @@ func TestLexerNumbers(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			lexer := NewLexer([]byte(tt.input), "test")
-			tokens, err := lexer.ScanAll()
-			assert.NoError(t, err)
+			lexer := NewLexer([]byte(tt.input))
+			tokens := lexer.ScanAll()
 
 			assert.True(t, len(tokens) >= 1, "expected at least 1 token")
 			assert.Equal(t, NUMBER, tokens[0].Type)
@@ -133,9 +131,8 @@ func TestLexerRejectsMalformedCommaNumbers(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lexer := NewLexer([]byte(tt.input), "test")
-			tokens, err := lexer.ScanAll()
-			assert.NoError(t, err)
+			lexer := NewLexer([]byte(tt.input))
+			tokens := lexer.ScanAll()
 
 			assert.True(t, len(tokens) >= 1, "expected at least 1 token")
 			assert.Equal(t, ILLEGAL, tokens[0].Type)
@@ -158,9 +155,8 @@ func TestLexerStrings(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			lexer := NewLexer([]byte(tt.input), "test")
-			tokens, err := lexer.ScanAll()
-			assert.NoError(t, err)
+			lexer := NewLexer([]byte(tt.input))
+			tokens := lexer.ScanAll()
 
 			assert.True(t, len(tokens) >= 1, "expected at least 1 token")
 			assert.Equal(t, STRING, tokens[0].Type)
@@ -182,9 +178,8 @@ func TestLexerUnterminatedString(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lexer := NewLexer([]byte(tt.input), "test")
-			tokens, err := lexer.ScanAll()
-			assert.NoError(t, err)
+			lexer := NewLexer([]byte(tt.input))
+			tokens := lexer.ScanAll()
 			assert.True(t, len(tokens) >= 1)
 			assert.Equal(t, ILLEGAL, tokens[0].Type, "unterminated string should produce ILLEGAL token")
 		})
@@ -205,9 +200,8 @@ func TestLexerAccounts(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			lexer := NewLexer([]byte(tt.input), "test")
-			tokens, err := lexer.ScanAll()
-			assert.NoError(t, err)
+			lexer := NewLexer([]byte(tt.input))
+			tokens := lexer.ScanAll()
 
 			assert.True(t, len(tokens) >= 1, "expected at least 1 token")
 			assert.Equal(t, ACCOUNT, tokens[0].Type)
@@ -228,9 +222,8 @@ func TestLexerDates(t *testing.T) {
 
 	for _, input := range tests {
 		t.Run(input, func(t *testing.T) {
-			lexer := NewLexer([]byte(input), "test")
-			tokens, err := lexer.ScanAll()
-			assert.NoError(t, err)
+			lexer := NewLexer([]byte(input))
+			tokens := lexer.ScanAll()
 
 			assert.True(t, len(tokens) >= 1, "expected at least 1 token")
 			assert.Equal(t, DATE, tokens[0].Type)
@@ -250,9 +243,8 @@ func TestLexerInvalidDates(t *testing.T) {
 
 	for _, input := range tests {
 		t.Run(input, func(t *testing.T) {
-			lexer := NewLexer([]byte(input), "test")
-			tokens, err := lexer.ScanAll()
-			assert.NoError(t, err)
+			lexer := NewLexer([]byte(input))
+			tokens := lexer.ScanAll()
 			assert.True(t, len(tokens) >= 1)
 			assert.Equal(t, ILLEGAL, tokens[0].Type)
 		})
@@ -260,9 +252,8 @@ func TestLexerInvalidDates(t *testing.T) {
 }
 
 func TestLexerByteColumnsWithUnicodeAndTabs(t *testing.T) {
-	lexer := NewLexer([]byte("é\tUSD"), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte("é\tUSD"))
+	tokens := lexer.ScanAll()
 	assert.True(t, len(tokens) >= 2)
 
 	// A non-ASCII word that is no account is an invalid token.
@@ -277,9 +268,8 @@ func TestLexerByteColumnsWithUnicodeAndTabs(t *testing.T) {
 func TestLexerMultilineStringTracksFollowingLine(t *testing.T) {
 	input := "\"line1\nline2\"\n2024-01-01 open Assets:Bank"
 
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(input))
+	tokens := lexer.ScanAll()
 
 	assert.True(t, len(tokens) >= 2)
 	assert.Equal(t, STRING, tokens[0].Type)
@@ -312,9 +302,8 @@ func TestLexerKeywords(t *testing.T) {
 
 	for input, want := range tests {
 		t.Run(input, func(t *testing.T) {
-			lexer := NewLexer([]byte(input), "test")
-			tokens, err := lexer.ScanAll()
-			assert.NoError(t, err)
+			lexer := NewLexer([]byte(input))
+			tokens := lexer.ScanAll()
 
 			assert.True(t, len(tokens) >= 1, "expected at least 1 token")
 			assert.Equal(t, want, tokens[0].Type)
@@ -337,9 +326,8 @@ func TestLexerTagsAndLinks(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			lexer := NewLexer([]byte(tt.input), "test")
-			tokens, err := lexer.ScanAll()
-			assert.NoError(t, err)
+			lexer := NewLexer([]byte(tt.input))
+			tokens := lexer.ScanAll()
 
 			assert.True(t, len(tokens) >= 1, "expected at least 1 token")
 			assert.Equal(t, tt.want, tokens[0].Type)
@@ -353,9 +341,8 @@ func TestLexerComments(t *testing.T) {
 ; Another comment
 `
 
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(input))
+	tokens := lexer.ScanAll()
 
 	// Should have: COMMENT, DATE, OPEN, ACCOUNT, COMMENT, EOF
 	// Comments are now emitted as tokens
@@ -391,8 +378,7 @@ func TestLexerNumberExpressions(t *testing.T) {
 	}
 	for input, want := range tests {
 		t.Run(input, func(t *testing.T) {
-			tokens, err := NewLexer([]byte(input+"\n"), "test").ScanAll()
-			assert.NoError(t, err)
+			tokens := NewLexer([]byte(input + "\n")).ScanAll()
 			assert.Equal(t, want, tokenTypes(tokens))
 		})
 	}
@@ -401,9 +387,8 @@ func TestLexerNumberExpressions(t *testing.T) {
 func TestLexerCRLFCommentsAndDirectives(t *testing.T) {
 	input := "; comment\r\n2024-01-01 open Assets:Bank\r\n"
 
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(input))
+	tokens := lexer.ScanAll()
 
 	expectedTypes := []TokenType{COMMENT, DATE, OPEN, ACCOUNT, EOF}
 	assert.Equal(t, len(expectedTypes), len(tokens))
@@ -415,9 +400,8 @@ func TestLexerCRLFCommentsAndDirectives(t *testing.T) {
 func TestLexerLoneCREndsNoComment(t *testing.T) {
 	input := "; comment\r2024-01-01 open Assets:Bank\r"
 
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(input))
+	tokens := lexer.ScanAll()
 
 	expectedTypes := []TokenType{COMMENT, EOF}
 	assert.Equal(t, len(expectedTypes), len(tokens))
@@ -429,9 +413,8 @@ func TestLexerLoneCREndsNoComment(t *testing.T) {
 func TestLexerMixedLineEndingsAndBlankOwnership(t *testing.T) {
 	input := "; header\n2024-01-01 open Assets:Bank\r\n\r\n; footer\r2024-01-02 open Assets:Cash"
 
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(input))
+	tokens := lexer.ScanAll()
 
 	expectedTypes := []TokenType{COMMENT, DATE, OPEN, ACCOUNT, NEWLINE, COMMENT, EOF}
 	assert.Equal(t, len(expectedTypes), len(tokens))
@@ -445,9 +428,8 @@ func TestLexerMixedLineEndingsAndBlankOwnership(t *testing.T) {
 func TestLexerLoneCRIsWhitespace(t *testing.T) {
 	input := "2024-01-01 open Assets:Bank\r\r\r2024-01-02 open Assets:Cash\n\r\n \r \n2024-01-03"
 
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(input))
+	tokens := lexer.ScanAll()
 
 	expectedTypes := []TokenType{DATE, OPEN, ACCOUNT, DATE, OPEN, ACCOUNT, NEWLINE, NEWLINE, DATE, EOF}
 	expectedLines := []int{1, 1, 1, 1, 1, 1, 2, 3, 4, 4}
@@ -461,9 +443,8 @@ func TestLexerLoneCRIsWhitespace(t *testing.T) {
 func TestLexerCommentAtEOFWithoutNewline(t *testing.T) {
 	input := "; final comment"
 
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(input))
+	tokens := lexer.ScanAll()
 
 	assert.Equal(t, []TokenType{COMMENT, EOF}, tokenTypes(tokens))
 	assert.Equal(t, "; final comment", tokens[0].String(lexer.source))
@@ -472,9 +453,8 @@ func TestLexerCommentAtEOFWithoutNewline(t *testing.T) {
 func TestLexerStringFollowedByBlankLine(t *testing.T) {
 	input := "\"hello\"\n\n2024-01-01 open Assets:Bank"
 
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(input))
+	tokens := lexer.ScanAll()
 
 	expectedTypes := []TokenType{STRING, NEWLINE, DATE, OPEN, ACCOUNT, EOF}
 	assert.Equal(t, len(expectedTypes), len(tokens))
@@ -489,9 +469,8 @@ func TestLexerTransaction(t *testing.T) {
   Assets:Cash
 `
 
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(input))
+	tokens := lexer.ScanAll()
 
 	expectedTypes := []TokenType{
 		DATE,     // 2014-05-05
@@ -517,9 +496,8 @@ func TestLexerTransaction(t *testing.T) {
 func TestLexerBalance(t *testing.T) {
 	input := `2014-08-09 balance Assets:Checking 100.00 USD`
 
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(input))
+	tokens := lexer.ScanAll()
 
 	expectedTypes := []TokenType{
 		DATE,    // 2014-08-09
@@ -540,9 +518,8 @@ func TestLexerBalance(t *testing.T) {
 func TestLexerCost(t *testing.T) {
 	input := `10 HOOL {518.73 USD}`
 
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(input))
+	tokens := lexer.ScanAll()
 
 	expectedTypes := []TokenType{
 		NUMBER, // 10
@@ -561,50 +538,13 @@ func TestLexerCost(t *testing.T) {
 	}
 }
 
-func TestLexerStringInterner(t *testing.T) {
-	input := `Assets:Bank:Checking
-Assets:Bank:Checking
-Assets:Bank:Checking
-`
-
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
-
-	// Should have 3 ACCOUNT tokens + EOF (trailing newline at EOF doesn't generate NEWLINE)
-	assert.Equal(t, 4, len(tokens))
-
-	// All three should be the same account
-	for i := 0; i < 3; i++ {
-		assert.Equal(t, ACCOUNT, tokens[i].Type, "token %d type mismatch", i)
-	}
-
-	// Test that the interner is available and works
-	interner := lexer.Interner()
-	assert.NotEqual(t, nil, interner, "interner should be available")
-
-	// Manually intern the account strings (this is what the parser will do)
-	acc1 := interner.InternBytes(tokens[0].Bytes(lexer.source))
-	acc2 := interner.InternBytes(tokens[1].Bytes(lexer.source))
-	acc3 := interner.InternBytes(tokens[2].Bytes(lexer.source))
-
-	// All three should return the same pointer (string interning)
-	// Note: We can't use == on strings for pointer comparison in Go,
-	// but we can verify they're equal and the pool has only 1 entry
-	assert.True(t, acc1 == acc2 && acc2 == acc3, "all three account names should be equal")
-
-	// The interner should have exactly 1 unique string after interning
-	assert.Equal(t, 1, interner.Size(), "string deduplication")
-}
-
 func TestLexerLineAndColumn(t *testing.T) {
 	input := `2014-01-01 open Assets:Bank
 2014-01-02 * "Test"
 `
 
-	lexer := NewLexer([]byte(input), "test")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(input))
+	tokens := lexer.ScanAll()
 
 	// First token should be on line 1, column 1
 	assert.Equal(t, 1, tokens[0].Line, "first token line")
@@ -638,31 +578,9 @@ func BenchmarkLexer(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		lexer := NewLexer(input, "bench")
-		_, _ = lexer.ScanAll()
+		lexer := NewLexer(input)
+		_ = lexer.ScanAll()
 	}
-}
-
-func TestKeywordMapLookup(t *testing.T) {
-	// Verify all keywords are recognized correctly via map lookup
-	keywords := map[string]TokenType{
-		"txn": TXN, "balance": BALANCE, "open": OPEN, "close": CLOSE,
-		"commodity": COMMODITY, "pad": PAD, "note": NOTE, "document": DOCUMENT,
-		"price": PRICE, "event": EVENT, "query": QUERY, "custom": CUSTOM, "option": OPTION,
-		"include": INCLUDE, "plugin": PLUGIN, "pushtag": PUSHTAG,
-		"poptag": POPTAG, "pushmeta": PUSHMETA, "popmeta": POPMETA,
-	}
-
-	lexer := NewLexer(nil, "test")
-	for word, expected := range keywords {
-		got := lexer.keywordType([]byte(word))
-		assert.Equal(t, expected, got, "keyword %q should map to %v", word, expected)
-	}
-
-	// Non-keywords should return IDENT
-	assert.Equal(t, IDENT, lexer.keywordType([]byte("Assets")))
-	assert.Equal(t, IDENT, lexer.keywordType([]byte("USD")))
-	assert.Equal(t, IDENT, lexer.keywordType([]byte("notakeyword")))
 }
 
 func TestInvalidBytes(t *testing.T) {
@@ -689,8 +607,7 @@ func TestInvalidBytes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			source := []byte(tt.input)
-			tokens, err := NewLexer(source, "test.beancount").ScanAll()
-			assert.NoError(t, err)
+			tokens := NewLexer(source).ScanAll()
 			assert.Equal(t, tt.want, tokenTypes(tokens))
 			var texts []string
 			for _, tok := range tokens {
@@ -701,47 +618,9 @@ func TestInvalidBytes(t *testing.T) {
 	}
 }
 
-func TestValidUTF8(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-	}{
-		{
-			name:  "ASCII only",
-			input: "2024-01-01 * \"test\"",
-		},
-		{
-			name:  "valid UTF-8 with accents",
-			input: "2024-01-01 * \"Café\"",
-		},
-		{
-			name:  "valid UTF-8 with Japanese",
-			input: "2024-01-01 * \"日本語\"",
-		},
-		{
-			name:  "valid UTF-8 with Chinese",
-			input: "2024-01-01 * \"中文\"",
-		},
-		{
-			name:  "valid UTF-8 with emoji",
-			input: "2024-01-01 * \"test 😀\"",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			lexer := NewLexer([]byte(tt.input), "test.beancount")
-			tokens, err := lexer.ScanAll()
-			assert.NoError(t, err)
-			assert.True(t, len(tokens) > 0, "expected tokens")
-		})
-	}
-}
-
 func TestBeancountV2CharacterClasses(t *testing.T) {
-	lexer := NewLexer([]byte("BRK.A O'BRIEN USD_ #trip/2020 ^invoice.2020\n"), "test.beancount")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte("BRK.A O'BRIEN USD_ #trip/2020 ^invoice.2020\n"))
+	tokens := lexer.ScanAll()
 	assert.Equal(t, []TokenType{IDENT, IDENT, IDENT, ILLEGAL, TAG, LINK, EOF}, tokenTypes(tokens))
 	assert.Equal(t, "BRK.A", tokens[0].String(lexer.source))
 	assert.Equal(t, "USD", tokens[2].String(lexer.source))
@@ -749,9 +628,8 @@ func TestBeancountV2CharacterClasses(t *testing.T) {
 }
 
 func TestTransactionFlagTokens(t *testing.T) {
-	lexer := NewLexer([]byte(" # & ? %\n"), "test.beancount")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer([]byte(" # & ? %\n"))
+	tokens := lexer.ScanAll()
 	assert.Equal(t, []TokenType{FLAG, FLAG, FLAG, FLAG, EOF}, tokenTypes(tokens))
 }
 
@@ -760,20 +638,17 @@ func TestCapitalLetterTokens(t *testing.T) {
 	// before whitespace is a currency or a flag: an IDENT. Before anything
 	// else, or at the end of the input, it starts an invalid token, which
 	// runs to the next whitespace.
-	tokens, err := NewLexer([]byte(" P V\tM Z\n"), "test.beancount").ScanAll()
-	assert.NoError(t, err)
+	tokens := NewLexer([]byte(" P V\tM Z\n")).ScanAll()
 	assert.Equal(t, []TokenType{IDENT, IDENT, IDENT, IDENT, EOF}, tokenTypes(tokens))
 
-	tokens, err = NewLexer([]byte("V,P}V"), "test.beancount").ScanAll()
-	assert.NoError(t, err)
+	tokens = NewLexer([]byte("V,P}V")).ScanAll()
 	assert.Equal(t, []TokenType{ILLEGAL, EOF}, tokenTypes(tokens))
 }
 
 func TestNonDirectiveLinesAreComments(t *testing.T) {
 	source := []byte(":PROPERTIES:\n#+options: toc:nil\n! note\n2000-01-01 open Assets:Cash USD\n")
-	lexer := NewLexer(source, "test.beancount")
-	tokens, err := lexer.ScanAll()
-	assert.NoError(t, err)
+	lexer := NewLexer(source)
+	tokens := lexer.ScanAll()
 	assert.Equal(t, []TokenType{COMMENT, COMMENT, COMMENT, DATE, OPEN, ACCOUNT, IDENT, EOF}, tokenTypes(tokens))
 	assert.Equal(t, ":PROPERTIES:\n", tokens[0].String(source))
 	assert.Equal(t, "! note\n", tokens[2].String(source))
@@ -790,8 +665,7 @@ func TestColumnOneFlagLines(t *testing.T) {
 	}
 	for _, line := range skipped {
 		t.Run(line, func(t *testing.T) {
-			tokens, err := NewLexer([]byte(line+"\n"), "test").ScanAll()
-			assert.NoError(t, err)
+			tokens := NewLexer([]byte(line + "\n")).ScanAll()
 			assert.Equal(t, []TokenType{COMMENT, EOF}, tokenTypes(tokens))
 		})
 	}
@@ -804,8 +678,7 @@ func TestColumnOneFlagLines(t *testing.T) {
 	}
 	for line, first := range tokensFor {
 		t.Run(line, func(t *testing.T) {
-			tokens, err := NewLexer([]byte(line+"\n"), "test").ScanAll()
-			assert.NoError(t, err)
+			tokens := NewLexer([]byte(line + "\n")).ScanAll()
 			assert.Equal(t, first, tokens[0].Type)
 		})
 	}
@@ -813,15 +686,13 @@ func TestColumnOneFlagLines(t *testing.T) {
 	// Unlike v2's rule, a line starting with a letter is lexed.
 	for _, line := range []string{"Price list", "Cash", "Mx", "Mxyz foo", "Tx:y", "T:", "C: x", "P x", "S\tx"} {
 		t.Run(line, func(t *testing.T) {
-			tokens, err := NewLexer([]byte(line+"\n"), "test").ScanAll()
-			assert.NoError(t, err)
+			tokens := NewLexer([]byte(line + "\n")).ScanAll()
 			assert.NotEqual(t, COMMENT, tokens[0].Type)
 		})
 	}
 
 	// Only column 1 counts.
-	tokens, err := NewLexer([]byte("  # x\n"), "test").ScanAll()
-	assert.NoError(t, err)
+	tokens := NewLexer([]byte("  # x\n")).ScanAll()
 	assert.Equal(t, FLAG, tokens[0].Type)
 }
 
@@ -841,8 +712,7 @@ func TestLexerLowercaseWords(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			tokens, err := NewLexer([]byte(tt.input), "test").ScanAll()
-			assert.NoError(t, err)
+			tokens := NewLexer([]byte(tt.input)).ScanAll()
 			assert.Equal(t, tt.want, tokenTypes(tokens))
 		})
 	}
@@ -918,8 +788,7 @@ func TestLexerCurrencies(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
 			source := []byte(tt.input + "\n")
-			tokens, err := NewLexer(source, "test").ScanAll()
-			assert.NoError(t, err)
+			tokens := NewLexer(source).ScanAll()
 			assert.Equal(t, tt.want, tokenTypes(tokens))
 			if tt.first != "" {
 				assert.Equal(t, tt.first, tokens[0].String(source))
@@ -929,8 +798,7 @@ func TestLexerCurrencies(t *testing.T) {
 
 	// A slash currency keeps its position and owns its line's newline.
 	source := []byte("  Assets:Cash  10 /ESZ24\n\n/6J")
-	tokens, err := NewLexer(source, "test").ScanAll()
-	assert.NoError(t, err)
+	tokens := NewLexer(source).ScanAll()
 	assert.Equal(t, []TokenType{ACCOUNT, NUMBER, IDENT, NEWLINE, IDENT, EOF}, tokenTypes(tokens))
 	assert.Equal(t, "/ESZ24", tokens[2].String(source))
 	assert.Equal(t, 1, tokens[2].Line)
@@ -942,7 +810,16 @@ func TestLexerCurrencies(t *testing.T) {
 func TestColumnOneLongCurrency(t *testing.T) {
 	// A currency of any length wins over the skipped-line rule.
 	line := "P" + strings.Repeat("-", 30) + "X rest\n"
-	tokens, err := NewLexer([]byte(line), "test").ScanAll()
-	assert.NoError(t, err)
+	tokens := NewLexer([]byte(line)).ScanAll()
 	assert.Equal(t, []TokenType{IDENT, ILLEGAL, EOF}, tokenTypes(tokens))
+}
+
+// isKeyword reads the keywords off the order of the token constants.
+func TestEveryKeywordTokenIsAKeyword(t *testing.T) {
+	for word, typ := range keywordMap {
+		assert.True(t, isKeyword(typ), word)
+	}
+	for _, typ := range []TokenType{EOF, ILLEGAL, COMMENT, NEWLINE, DATE, IDENT} {
+		assert.False(t, isKeyword(typ), typ.String())
+	}
 }

@@ -77,14 +77,8 @@ func FuzzLexer(f *testing.F) {
 			}
 		}()
 
-		lexer := NewLexer(data, "fuzz-test")
-		tokens, err := lexer.ScanAll()
-
-		// Like beancount's lexer, it fails on no input: invalid bytes are
-		// ILLEGAL tokens.
-		if err != nil {
-			t.Fatalf("ScanAll failed on %q: %v", data, err)
-		}
+		lexer := NewLexer(data)
+		tokens := lexer.ScanAll()
 
 		assertTokenStreamInvariants(t, data, tokens)
 	})

@@ -2,9 +2,6 @@ package parser
 
 import "github.com/robinvdvleuten/beancount/ast"
 
-// Transaction parsing - the most complex directive type.
-// Transactions have postings, which are indented on subsequent lines.
-
 // parseTransaction parses a transaction:
 // DATE [txn] FLAG [PAYEE] NARRATION [TAG]* [LINK]*
 //
@@ -60,7 +57,7 @@ func (p *Parser) parseTransaction(pos ast.Position, date *ast.Date) (*ast.Transa
 			p.advance()
 			if !p.options.AllowPipeSeparator {
 				pos := tokenPosition(stringsStart, p.filename)
-				p.errs = append(p.errs, newErrorfWithSource(pos, p.calculateSourceRange(pos), "Pipe symbol is deprecated.").kept())
+				p.errs = append(p.errs, newErrorf(pos, "Pipe symbol is deprecated.").kept())
 			}
 			continue
 		}
@@ -68,7 +65,7 @@ func (p *Parser) parseTransaction(pos ast.Position, date *ast.Date) (*ast.Transa
 			// The rejection is the transaction's, on its line, wherever
 			// the string too many ends.
 			tok := p.peek()
-			tooManyStrings = newErrorfWithSource(pos, p.calculateSourceRange(pos), "unexpected token %s %q", tok.Type, tok.String(p.source))
+			tooManyStrings = newErrorf(pos, "unexpected token %s %q", tok.Type, tok.String(p.source))
 		}
 		str, err := p.parseString()
 		if err != nil {
@@ -226,7 +223,7 @@ func (p *Parser) parsePostingBlock(txn *ast.Transaction) error {
 				// posting is reported and ignored, and the transaction
 				// kept.
 				pos := tokenPosition(tok, p.filename)
-				p.errs = append(p.errs, newErrorfWithSource(pos, p.calculateSourceRange(pos), "tags or links not allowed after first posting").kept())
+				p.errs = append(p.errs, newErrorf(pos, "tags or links not allowed after first posting").kept())
 				txn.BodyItems = append(txn.BodyItems, ast.TransactionBodyItem{TagsLinks: line})
 				continue
 			}
@@ -295,7 +292,6 @@ func (p *Parser) parsePosting() (*ast.Posting, error) {
 	posting := &ast.Posting{}
 	posting.SetPosition(tokenPosition(postingTok, p.filename))
 
-	// Optional flag
 	if p.match(ASTERISK) {
 		posting.Flag = "*"
 	} else if p.match(EXCLAIM) {
@@ -304,7 +300,6 @@ func (p *Parser) parsePosting() (*ast.Posting, error) {
 		posting.Flag = p.advance().String(p.source)
 	}
 
-	// Account (required)
 	account, err := p.parseAccount()
 	if err != nil {
 		return nil, err
@@ -319,7 +314,6 @@ func (p *Parser) parsePosting() (*ast.Posting, error) {
 	}
 	posting.Amount = amount
 
-	// Optional cost specification
 	if p.check(LBRACE) || p.check(LDBRACE) {
 		cost, err := p.parseCost()
 		if err != nil {

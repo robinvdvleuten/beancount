@@ -23,7 +23,7 @@ func (p *Parser) numberStart() bool {
 // arithmetic. It returns a token spanning the expression and its value: a
 // number with at most one sign written right before it as written, without
 // its commas or a trailing dot, so -0.00 keeps its sign; anything else
-// evaluated, keeping its exponent (canonicalExpressionValue).
+// evaluated, keeping its exponent (pydecimal.Fixed).
 func (p *Parser) parseNumberExpr() (Token, string, error) {
 	first, start := p.peek(), p.pos
 	if !p.numberStart() {
@@ -41,7 +41,7 @@ func (p *Parser) parseNumberExpr() (Token, string, error) {
 	if literal {
 		return span, strings.TrimSuffix(strings.ReplaceAll(span.String(p.source), ",", ""), "."), nil
 	}
-	return span, canonicalExpressionValue(result), nil
+	return span, pydecimal.Fixed(result), nil
 }
 
 // numberExpr evaluates one number_expr, reading the parser's tokens on its
@@ -147,11 +147,4 @@ func numberOperatorPrecedence(operator TokenType) int {
 	default:
 		return -1
 	}
-}
-
-// canonicalExpressionValue renders an evaluated amount keeping its exponent,
-// so 1 + 2.20 states two decimals like beancount's 3.20: tolerance
-// inference and display precision depend on it.
-func canonicalExpressionValue(value decimal.Decimal) string {
-	return value.StringFixed(max(-value.Exponent(), 0))
 }

@@ -64,7 +64,7 @@ func (p *Parser) reportPrice(posting *ast.Posting) {
 // directive.
 func (p *Parser) reportPosting(posting *ast.Posting, format string, args ...any) {
 	pos := posting.Position()
-	p.errs = append(p.errs, newErrorfWithSource(pos, p.calculateSourceRange(pos), format, args...).kept())
+	p.errs = append(p.errs, newErrorf(pos, format, args...).kept())
 }
 
 // compoundAmountText is a cost's amount as it is written: its per-unit

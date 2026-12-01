@@ -5,9 +5,6 @@ import (
 	"github.com/robinvdvleuten/beancount/config"
 )
 
-// Directive parsers for all non-transaction directives.
-// These are relatively simple parsers with deterministic structure.
-
 // parseBalance parses: DATE balance ACCOUNT AMOUNT or
 // DATE balance ACCOUNT NUMBER ~ NUMBER CURRENCY.
 func (p *Parser) parseBalance(pos ast.Position, date *ast.Date) (*ast.Balance, error) {
@@ -87,7 +84,6 @@ func (p *Parser) parseOpen(pos ast.Position, date *ast.Date) (*ast.Open, error) 
 	open.SetDate(date)
 	line := pos.Line
 
-	// Optional constraint currencies
 	if !p.isAtEnd() && p.peek().Line == line && p.check(IDENT) {
 		open.ConstraintCurrencies = make([]string, 0, 2)
 		currency, err := p.parseIdent()
@@ -96,7 +92,6 @@ func (p *Parser) parseOpen(pos ast.Position, date *ast.Date) (*ast.Open, error) 
 		}
 		open.ConstraintCurrencies = append(open.ConstraintCurrencies, currency)
 
-		// Additional currencies separated by commas
 		for !p.isAtEnd() && p.peek().Line == line && p.match(COMMA) {
 			currency, err := p.parseIdent()
 			if err != nil {
@@ -106,7 +101,6 @@ func (p *Parser) parseOpen(pos ast.Position, date *ast.Date) (*ast.Open, error) 
 		}
 	}
 
-	// Optional booking method
 	if !p.isAtEnd() && p.peek().Line == line && p.check(STRING) {
 		method, err := p.parseString()
 		if err != nil {
@@ -134,7 +128,7 @@ func (p *Parser) fallBackBookingMethod(open *ast.Open) {
 		return
 	}
 	pos := open.Position()
-	p.reduceErr = newErrorfWithSource(pos, p.calculateSourceRange(pos), "Invalid booking method: %s", open.BookingMethod).kept()
+	p.reduceErr = newErrorf(pos, "Invalid booking method: %s", open.BookingMethod).kept()
 	p.errs = append(p.errs, p.reduceErr)
 	open.BookingMethod = p.options.BookingMethod
 }

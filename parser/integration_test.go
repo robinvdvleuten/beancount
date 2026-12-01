@@ -138,15 +138,6 @@ func TestParseCommentOnlyFile(t *testing.T) {
 	assert.Equal(t, 0, len(result.Directives))
 }
 
-func TestParseMixedLineEndings(t *testing.T) {
-	// Test with different line ending styles
-	input := "2014-01-01 open Assets:Checking USD\n2014-01-02 open Expenses:Food\n"
-
-	result, err := ParseString(context.Background(), input)
-	assert.NoError(t, err)
-	assert.Equal(t, 2, len(result.Directives))
-}
-
 func TestParseDirectivesWithMetadata(t *testing.T) {
 	input := `2014-01-01 open Assets:Checking USD
   account-number: "12345"

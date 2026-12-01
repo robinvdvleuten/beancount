@@ -1,12 +1,7 @@
 package parser
 
-// Lexer implements a zero-copy lexer for Beancount files.
-//
-// The zero-copy approach:
-// - Tokens store byte offsets, not string values
-// - No intermediate token format conversions
-// - String interning for repeated values
-// - Pre-allocated token buffer
+// Lexer implements a zero-copy lexer for Beancount files: tokens store
+// byte offsets into the source, not string values.
 
 import (
 	"unicode/utf8"
@@ -16,40 +11,22 @@ import (
 
 // Lexer tokenizes Beancount source code.
 type Lexer struct {
-	source   []byte    // Source buffer (potentially mmap'd)
-	filename string    // Filename for error reporting
-	pos      int       // Current byte position
-	line     int       // Current line (1-indexed)
-	column   int       // Current column (1-indexed)
-	tokens   []Token   // Token buffer (pre-allocated)
-	interner *Interner // String interning pool
+	source []byte
+	pos    int
+	line   int // Current line (1-indexed)
+	column int // Current column (1-indexed)
+	tokens []Token
 }
 
 // NewLexer creates a new lexer for the given source.
-func NewLexer(source []byte, filename string) *Lexer {
-	// Estimate token count: empirically ~1 token per 20 bytes
-	// This pre-allocation eliminates many slice growth operations
-	estimatedTokens := len(source)/20 + 1000
-
-	// Scale interner capacity with source size
-	internerCap := len(source) / 40
-	if internerCap < 2000 {
-		internerCap = 2000
-	}
-
+func NewLexer(source []byte) *Lexer {
 	return &Lexer{
-		source:   source,
-		filename: filename,
-		line:     1,
-		column:   1,
-		tokens:   make([]Token, 0, estimatedTokens),
-		interner: NewInterner(internerCap),
+		source: source,
+		line:   1,
+		column: 1,
+		// About one token per 20 bytes, measured.
+		tokens: make([]Token, 0, len(source)/20+1000),
 	}
-}
-
-// Interner returns the string interner, useful for parser.
-func (l *Lexer) Interner() *Interner {
-	return l.interner
 }
 
 // ScanAll lexes the entire source file and returns all tokens.
@@ -58,8 +35,7 @@ func (l *Lexer) Interner() *Interner {
 // UTF-8 or a control character elsewhere is left to the parser, which
 // reports it and recovers (a string's bytes are checked as it is
 // unquoted, a word's here, and a control character is an ILLEGAL token).
-// The error is always nil.
-func (l *Lexer) ScanAll() ([]Token, error) {
+func (l *Lexer) ScanAll() []Token {
 	for l.pos < len(l.source) {
 		tok := l.scanNextToken()
 		// scanNextToken returns EOF when it hits the end, but we may still be in the loop
@@ -70,7 +46,6 @@ func (l *Lexer) ScanAll() ([]Token, error) {
 		l.tokens = append(l.tokens, tok)
 	}
 
-	// Add EOF token
 	l.tokens = append(l.tokens, Token{
 		Type:   EOF,
 		Start:  l.pos,
@@ -79,14 +54,13 @@ func (l *Lexer) ScanAll() ([]Token, error) {
 		Column: l.column,
 	})
 
-	return l.tokens, nil
+	return l.tokens
 }
 
 // scanNextToken scans the next token including comments and blank lines.
 // A blank line is one that contains only whitespace (spaces, tabs, carriage returns).
 // Each blank line should generate exactly one NEWLINE token.
 func (l *Lexer) scanNextToken() Token {
-	// Track whether current line has non-whitespace content
 	lineHasContent := false
 	blankLineStartPos := -1
 	blankLineStartLine := 0
@@ -94,7 +68,6 @@ func (l *Lexer) scanNextToken() Token {
 
 	for l.pos < len(l.source) {
 		if breakLen := l.lineBreakLenAt(l.pos); breakLen > 0 {
-			// Line break ends the current line.
 			if !lineHasContent {
 				if blankLineStartPos < 0 {
 					blankLineStartPos = l.pos
@@ -126,7 +99,6 @@ func (l *Lexer) scanNextToken() Token {
 			continue
 		}
 
-		// Non-whitespace character - emit token (comment or regular)
 		if ch == ';' {
 			return l.scanComment()
 		}
@@ -157,7 +129,6 @@ func (l *Lexer) scanToken() Token {
 	// Check for dates first: YYYY-MM-DD (starts with digit)
 	// This must come before number scanning
 	case isDigit(ch):
-		// Peek ahead to check if this looks like a date
 		if l.isDatePattern(start) {
 			tok = l.scanDate(start, startLine, startCol)
 		} else {
@@ -175,11 +146,9 @@ func (l *Lexer) scanToken() Token {
 	case ch == '-':
 		tok = Token{MINUS, start, l.pos, startLine, startCol}
 
-	// Strings: "..."
 	case ch == '"':
 		tok = l.scanString(start, startLine, startCol)
 
-	// Tags: #tag
 	case ch == '#':
 		if l.pos < len(l.source) && isValidInTag(l.source[l.pos]) {
 			tok = l.scanTag(start, startLine, startCol)
@@ -187,7 +156,6 @@ func (l *Lexer) scanToken() Token {
 			tok = Token{FLAG, start, l.pos, startLine, startCol}
 		}
 
-	// Links: ^link
 	case ch == '^':
 		tok = l.scanLink(start, startLine, startCol)
 
@@ -196,11 +164,9 @@ func (l *Lexer) scanToken() Token {
 	case isUppercaseLetter(ch) || isUTF8Byte(ch):
 		tok = l.scanAccountOrIdent(start, startLine, startCol)
 
-	// Keywords or identifiers (start with lowercase)
 	case isLowercaseLetter(ch):
 		tok = l.scanKeywordOrIdent(start, startLine, startCol)
 
-	// Single-character tokens
 	case ch == '*':
 		tok = Token{ASTERISK, start, l.pos, startLine, startCol}
 	case ch == '!':
@@ -212,7 +178,6 @@ func (l *Lexer) scanToken() Token {
 	case ch == ',':
 		tok = Token{COMMA, start, l.pos, startLine, startCol}
 
-	// { or {{
 	case ch == '{':
 		if l.peek() == '{' {
 			l.advance()
@@ -221,7 +186,6 @@ func (l *Lexer) scanToken() Token {
 			tok = Token{LBRACE, start, l.pos, startLine, startCol}
 		}
 
-	// } or }}
 	case ch == '}':
 		if l.peek() == '}' {
 			l.advance()
@@ -230,7 +194,6 @@ func (l *Lexer) scanToken() Token {
 			tok = Token{RBRACE, start, l.pos, startLine, startCol}
 		}
 
-	// @ or @@
 	case ch == '@':
 		if l.peek() == '@' {
 			l.advance()
@@ -334,7 +297,6 @@ func (l *Lexer) scanNumber(start, line, col int) Token {
 		}
 	}
 
-	// Scan optional decimal part
 	if l.pos < len(l.source) && l.source[l.pos] == '.' {
 		l.advance() // consume '.'
 		for l.pos < len(l.source) && isDigit(l.source[l.pos]) {
@@ -559,7 +521,6 @@ func (l *Lexer) scanKeywordOrIdent(start, line, col int) Token {
 	return l.invalidToken(start, line, col)
 }
 
-// keywordType returns the token type for a keyword, or IDENT if not a keyword.
 // keywordMap maps keyword strings to their token types.
 // Using a map allows O(1) lookup instead of sequential comparisons.
 // Go optimizes map[string] lookups with []byte keys to avoid allocation.
@@ -599,7 +560,6 @@ func (l *Lexer) scanComment() Token {
 	startLine := l.line
 	startCol := l.column
 
-	// Scan to end of line
 	for l.pos < len(l.source) && l.lineBreakLenAt(l.pos) == 0 {
 		l.advance()
 	}
@@ -611,8 +571,6 @@ func (l *Lexer) scanComment() Token {
 
 	return Token{COMMENT, start, l.pos, startLine, startCol}
 }
-
-// Helper methods
 
 func (l *Lexer) peek() byte {
 	if l.pos >= len(l.source) {
@@ -668,8 +626,6 @@ func (l *Lexer) consumeLineBreak() {
 	l.line++
 	l.column = 1
 }
-
-// Character classification helpers
 
 // isBlank reports whether ch is whitespace within a line: a space, a tab or,
 // as beancount's lexer reads it, a carriage return.

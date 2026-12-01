@@ -23,11 +23,11 @@ import (
 
 // Parser parses Beancount source into an AST.
 type Parser struct {
-	source   []byte    // Source buffer
-	tokens   []Token   // Token stream from lexer
-	pos      int       // Current token position
-	filename string    // Filename for error reporting
-	interner *Interner // String interning pool
+	source   []byte
+	tokens   []Token
+	pos      int
+	filename string // Filename for error reporting
+	interner *stringInterner
 	errs     ParseErrors
 
 	// recovered is set once a syntax error has been recovered from, and
@@ -40,8 +40,6 @@ type Parser struct {
 	recoveredEnd   int
 	resumedAt      int
 	resumedMidLine bool
-
-	lineStarts []int // Byte offset of each line's start, built on the first error
 
 	// options are the options in effect, which, as in beancount's parser,
 	// only the file's own options read so far set: the account names every
@@ -63,13 +61,14 @@ type Parser struct {
 	reduceErr *ParseError
 }
 
-// NewParser creates a new parser with the given source and tokens.
-func NewParser(source []byte, tokens []Token, filename string, interner *Interner) *Parser {
+// newParser creates a new parser with the given source and tokens.
+func newParser(source []byte, tokens []Token, filename string) *Parser {
 	return &Parser{
-		source:    source,
-		tokens:    tokens,
-		filename:  filename,
-		interner:  interner,
+		source:   source,
+		tokens:   tokens,
+		filename: filename,
+		// Most of a ledger's accounts and currencies repeat.
+		interner:  newInterner(max(len(source)/40, 2000)),
 		resumedAt: -1,
 		options:   config.New(),
 	}
@@ -121,7 +120,7 @@ func (p *Parser) Parse() (*ast.AST, error) {
 				// At top level the indentation fails, where the line
 				// starts.
 				pos := tokenPosition(tok, p.filename)
-				p.recover(newErrorfWithSource(pos, p.calculateSourceRange(pos), "unexpected indentation"))
+				p.recover(newErrorf(pos, "unexpected indentation"))
 			}
 			continuationLine = 0
 			continue
@@ -147,7 +146,6 @@ func (p *Parser) Parse() (*ast.AST, error) {
 			continuationLine = 0
 		}
 
-		// Dispatch by token type
 		switch tokType {
 		case COMMENT:
 			comment := p.parseComment()
@@ -276,7 +274,9 @@ func (p *Parser) Parse() (*ast.AST, error) {
 func (p *Parser) recover(err error) {
 	var parseErr *ParseError
 	if !errors.As(err, &parseErr) {
-		parseErr = NewParseError(p.filename, err)
+		// Every parse function returns a *ParseError; one that does not
+		// is still reported, where the parser stands.
+		parseErr = newErrorf(p.tokenPositionFromPeek(), "%s", err)
 	}
 	raisedAt := parseErr.Pos.Offset
 	if parseErr.raisedAt != 0 {
@@ -309,15 +309,11 @@ func (p *Parser) recover(err error) {
 			return
 		}
 		if tok.Start > parseErr.Pos.Offset {
-			var skipped *ParseError
 			switch {
 			case tok.Type == ILLEGAL:
-				errors.As(p.errorAtToken(tok, ""), &skipped)
+				p.errs = append(p.errs, p.errorAtToken(tok, ""))
 			case tok.Type == STRING && !utf8.Valid(tok.Bytes(p.source)):
-				errors.As(p.invalidStringError(tok), &skipped)
-			}
-			if skipped != nil {
-				p.errs = append(p.errs, skipped)
+				p.errs = append(p.errs, p.invalidStringError(tok))
 			}
 		}
 		if tok.Type != NEWLINE {
@@ -416,7 +412,6 @@ func startsDeclaration(t TokenType) bool {
 	return false
 }
 
-// parseComment parses a comment token into a Comment AST node.
 func (p *Parser) parseComment() *ast.Comment {
 	tok := p.advance()
 	content := tok.String(p.source)
@@ -436,7 +431,6 @@ func (p *Parser) parseComment() *ast.Comment {
 	return comment
 }
 
-// parseBlankLine parses a newline token into a BlankLine AST node.
 func (p *Parser) parseBlankLine() *ast.BlankLine {
 	tok := p.advance()
 	blankLine := &ast.BlankLine{}
@@ -632,7 +626,6 @@ func (p *Parser) parsePopmeta() (*ast.Popmeta, error) {
 // parseDirective dispatches to specific directive parsers based on the keyword.
 // All directives start with a DATE token.
 func (p *Parser) parseDirective() (ast.Directive, error) {
-	// Parse date first (no position capture yet)
 	dateTok := p.peek()
 	date, err := p.parseDate()
 	if err != nil {
@@ -642,10 +635,7 @@ func (p *Parser) parseDirective() (ast.Directive, error) {
 	if p.isAtEnd() {
 		err := p.errorAtToken(dateTok, "unexpected end of file after date")
 		// beancount's grammar reads the date and fails after it.
-		var parseErr *ParseError
-		if errors.As(err, &parseErr) {
-			parseErr.raisedAt = dateTok.End
-		}
+		err.raisedAt = dateTok.End
 		return nil, err
 	}
 	if p.peek().Line != dateTok.Line {
@@ -656,7 +646,6 @@ func (p *Parser) parseDirective() (ast.Directive, error) {
 	directiveTok := p.peek()
 	pos := p.tokenPositionFromPeek()
 
-	// LL(1) lookahead - dispatch via registry
 	if isFlagToken(directiveTok) {
 		return p.parseTransaction(pos, date)
 	}
@@ -690,8 +679,6 @@ func (p *Parser) parseDirective() (ast.Directive, error) {
 	}
 }
 
-// Public API functions parse source syntax into raw ASTs.
-
 // ParseString parses a raw source AST from a string.
 // This is a convenience wrapper around ParseBytesWithFilename.
 func ParseString(ctx context.Context, str string) (*ast.AST, error) {
@@ -701,10 +688,6 @@ func ParseString(ctx context.Context, str string) (*ast.AST, error) {
 // MustParseString parses AST from a string, panicking on an error that
 // drops part of it (an error that keeps its directive does not).
 // Intended for use in tests and examples where error handling is not needed.
-//
-// Example:
-//
-//	ast := parser.MustParseString(context.Background(), "2024-01-01 open Assets:Checking")
 func MustParseString(ctx context.Context, str string) *ast.AST {
 	result, err := ParseString(ctx, str)
 	if err := dropping(err); err != nil {
@@ -722,10 +705,6 @@ func ParseBytes(ctx context.Context, data []byte) (*ast.AST, error) {
 // MustParseBytes parses AST from bytes, panicking on an error that drops
 // part of it.
 // Intended for use in tests and examples where error handling is not needed.
-//
-// Example:
-//
-//	ast := parser.MustParseBytes(context.Background(), []byte("2024-01-01 open Assets:Checking"))
 func MustParseBytes(ctx context.Context, data []byte) *ast.AST {
 	result, err := ParseBytes(ctx, data)
 	if err := dropping(err); err != nil {
@@ -739,29 +718,20 @@ func MustParseBytes(ctx context.Context, data []byte) *ast.AST {
 // On syntax errors it returns a ParseErrors together with the AST of the
 // directives that parsed.
 func ParseBytesWithFilename(ctx context.Context, filename string, data []byte) (*ast.AST, error) {
-	// Check for cancellation
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	default:
 	}
 
-	// Extract telemetry collector
 	collector := telemetry.FromContext(ctx)
 
-	// Lex
 	lexTimer := collector.Start("parser.lexing")
-	lexer := NewLexer(data, filename)
-	tokens, err := lexer.ScanAll()
+	tokens := NewLexer(data).ScanAll()
 	lexTimer.End()
 
-	if err != nil {
-		return nil, err
-	}
-
-	// Parse
 	parseTimer := collector.Start("parser.parsing")
-	parser := NewParser(data, tokens, filename, lexer.Interner())
+	parser := newParser(data, tokens, filename)
 	tree, err := parser.Parse()
 	parseTimer.End()
 
@@ -772,10 +742,6 @@ func ParseBytesWithFilename(ctx context.Context, filename string, data []byte) (
 // MustParseBytesWithFilename parses AST from bytes with a filename,
 // panicking on an error that drops part of it.
 // Intended for use in tests and examples where error handling is not needed.
-//
-// Example:
-//
-//	ast := parser.MustParseBytesWithFilename(context.Background(), "main.beancount", data)
 func MustParseBytesWithFilename(ctx context.Context, filename string, data []byte) *ast.AST {
 	result, err := ParseBytesWithFilename(ctx, filename, data)
 	if err := dropping(err); err != nil {

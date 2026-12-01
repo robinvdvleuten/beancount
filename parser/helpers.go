@@ -10,26 +10,20 @@ import (
 	"github.com/robinvdvleuten/beancount/ast"
 )
 
-// Helper parsing methods used across directive parsers.
-// These implement the common patterns in Beancount syntax.
-
-// parseDate parses a DATE token and converts it to *ast.Date.
 func (p *Parser) parseDate() (*ast.Date, error) {
 	if !p.check(DATE) {
 		return nil, p.errorAtToken(p.peek(), "expected date")
 	}
 	tok := p.advance()
 
-	var date ast.Date
-	if err := date.Capture([]string{tok.String(p.source)}); err != nil {
+	date, err := ast.NewDate(tok.String(p.source))
+	if err != nil {
 		return nil, p.errorAtToken(tok, "invalid date: %v", err)
 	}
 
-	return &date, nil
+	return date, nil
 }
 
-// parseAccount parses an ACCOUNT token and converts it to ast.Account.
-// The account name is interned to save memory.
 func (p *Parser) parseAccount() (ast.Account, error) {
 	if !p.check(ACCOUNT) {
 		actualTok := p.peek()
@@ -37,8 +31,7 @@ func (p *Parser) parseAccount() (ast.Account, error) {
 	}
 	tok := p.advance()
 
-	// Intern account name for memory efficiency
-	accountStr := p.internIdent(tok)
+	accountStr := p.intern(tok)
 
 	// Like beancount, an account its lexer reads but its account pattern
 	// rejects is reported on the line it is written on and still read, so
@@ -46,7 +39,7 @@ func (p *Parser) parseAccount() (ast.Account, error) {
 	// or with a type that is none of the five account types the options in
 	// effect name.
 	account := ast.Account(accountStr)
-	if err := account.Capture([]string{accountStr}); err != nil {
+	if _, err := ast.NewAccount(accountStr); err != nil {
 		p.errs = append(p.errs, p.invalidAccountName(tok, err.Error()))
 	} else if !p.options.IsValidAccountName(account) {
 		names := p.options.AccountNames
@@ -61,7 +54,7 @@ func (p *Parser) parseAccount() (ast.Account, error) {
 // account pattern rejects, which keeps its directive.
 func (p *Parser) invalidAccountName(tok Token, reason string) *ParseError {
 	pos := tokenPosition(tok, p.filename)
-	return newErrorfWithSource(pos, p.calculateSourceRange(pos), "invalid account name %s: %s", tok.String(p.source), reason).kept()
+	return newErrorf(pos, "invalid account name %s: %s", tok.String(p.source), reason).kept()
 }
 
 // parseAmount parses an amount: a number expression and a currency.
@@ -96,7 +89,7 @@ func (p *Parser) recordRead(amount *ast.Amount) {
 // unrecordedAmount builds an amount beancount's grammar does not feed its
 // display context with, such as a balance's tolerance.
 func (p *Parser) unrecordedAmount(valueTok, currTok Token, value string) *ast.Amount {
-	return ast.NewAmountWithRaw(valueTok.String(p.source), value, p.internCurrency(currTok))
+	return ast.NewAmountWithRaw(valueTok.String(p.source), value, p.intern(currTok))
 }
 
 // indented reports whether tok is indented, as beancount's lexer decides
@@ -161,7 +154,7 @@ func (p *Parser) parseIncompleteAmount(line int) (*ast.Amount, error) {
 	}
 
 	if p.check(IDENT) && p.peek().Line == line {
-		return ast.NewAmount("", p.internCurrency(p.advance())), nil
+		return ast.NewAmount("", p.intern(p.advance())), nil
 	}
 
 	return nil, nil
@@ -172,7 +165,6 @@ func (p *Parser) parseIncompleteAmount(line int) (*ast.Amount, error) {
 // in {} (per-unit) or {{}} (total). Like beancount, total braces need no
 // amount: {{}} and {{2020-01-01}} book as {} and {2020-01-01} do.
 func (p *Parser) parseCost() (*ast.Cost, error) {
-	// Check for {{ or {
 	isTotal := false
 	if p.check(LDBRACE) {
 		p.advance() // consume {{
@@ -185,13 +177,11 @@ func (p *Parser) parseCost() (*ast.Cost, error) {
 
 	cost := &ast.Cost{IsTotal: isTotal}
 
-	// Determine closing token
 	closingToken := RBRACE
 	if isTotal {
 		closingToken = RDBRACE
 	}
 
-	// Check for empty cost: {} or {{}}
 	if p.check(closingToken) {
 		p.advance()
 		return cost, nil
@@ -223,7 +213,7 @@ func (p *Parser) parseCost() (*ast.Cost, error) {
 			// A currency without a number leaves the number to Booking
 			// (official grammar: maybe_number CURRENCY).
 			duplicate(cost.Amount != nil || cost.Total != nil)
-			target.Amount = ast.NewAmount("", p.internCurrency(p.advance()))
+			target.Amount = ast.NewAmount("", p.intern(p.advance()))
 
 		case p.check(DATE):
 			duplicate(cost.Date != nil)
@@ -258,7 +248,6 @@ func (p *Parser) parseCost() (*ast.Cost, error) {
 		}
 	}
 
-	// Consume closing brace(s)
 	if isTotal {
 		if err := p.consume(RDBRACE, "expected '}}'"); err != nil {
 			return nil, err
@@ -295,7 +284,7 @@ func (p *Parser) parseCostAmount(cost *ast.Cost) error {
 	}
 	if !p.checkHash() {
 		if p.check(IDENT) {
-			perUnit.Currency = p.internCurrency(p.advance())
+			perUnit.Currency = p.intern(p.advance())
 		}
 		cost.Amount = perUnit
 		p.recordCostNumbers(perUnit)
@@ -310,7 +299,7 @@ func (p *Parser) parseCostAmount(cost *ast.Cost) error {
 	if !p.check(IDENT) {
 		return p.errorAtEndOfPrevious("expected currency")
 	}
-	currency := p.internCurrency(p.advance())
+	currency := p.intern(p.advance())
 	perUnit.Currency, total.Currency = currency, currency
 	cost.Amount, cost.Total = perUnit, total
 	p.recordCostNumbers(perUnit, total)
@@ -364,33 +353,38 @@ func (p *Parser) stringValue(tok Token) (string, error) {
 // invalidStringError reports a string that is not valid UTF-8. Like
 // beancount's lexer, which decodes a string once it has read it, the
 // error is on the line the string ends on.
-func (p *Parser) invalidStringError(tok Token) error {
-	text := strings.TrimRight(tok.String(p.source), "\r\n")
+func (p *Parser) invalidStringError(tok Token) *ParseError {
+	return newErrorf(p.errorPosition(tok), "string is not valid UTF-8")
+}
+
+// errorPosition returns where an error on tok is reported: at the token,
+// or, like beancount's lexer, which returns a string once it has read it,
+// on the line a string spanning lines ends on.
+func (p *Parser) errorPosition(tok Token) ast.Position {
 	pos := tokenPosition(tok, p.filename)
+	if tok.Type != STRING {
+		return pos
+	}
+	text := strings.TrimRight(tok.String(p.source), "\r\n")
 	if last := strings.LastIndexAny(text, "\r\n"); last >= 0 {
 		pos.Line = p.endLine(tok)
 		pos.Column = len(text) - last
 		pos.Offset = tok.Start + last + 1
 	}
-	return newErrorfWithSource(pos, p.calculateSourceRange(pos), "string is not valid UTF-8")
+	return pos
 }
 
-// unquoteString unquotes a string by removing surrounding quotes and processing escapes.
 func (p *Parser) unquoteString(s string) (string, error) {
 	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
-		return s, &StringLiteralError{
-			Message: "string must be enclosed in double quotes",
-		}
+		return s, errors.New("string must be enclosed in double quotes")
 	}
 
 	inner := s[1 : len(s)-1]
 
-	// Fast path: no escape sequences, return as-is
 	if !containsEscapeSequences(inner) {
 		return inner, nil
 	}
 
-	// Slow path: process escape sequences
 	return p.processEscapeSequences(inner)
 }
 
@@ -412,9 +406,7 @@ func (p *Parser) processEscapeSequences(inner string) (string, error) {
 	for i < len(inner) {
 		if inner[i] == '\\' {
 			if i+1 >= len(inner) {
-				return "", &StringLiteralError{
-					Message: "escape sequence at end of string",
-				}
+				return "", errors.New("escape sequence at end of string")
 			}
 
 			switch inner[i+1] {
@@ -454,7 +446,6 @@ func (p *Parser) processEscapeSequences(inner string) (string, error) {
 	return buf.String(), nil
 }
 
-// parseIdent parses an IDENT token.
 func (p *Parser) parseIdent() (string, error) {
 	if !p.check(IDENT) {
 		return "", p.errorAtEndOfPrevious("expected identifier")
@@ -469,14 +460,7 @@ func (p *Parser) parseTag() (ast.Tag, error) {
 	if !p.check(TAG) {
 		return "", p.errorAtEndOfPrevious("expected tag")
 	}
-	tok := p.advance()
-
-	var tag ast.Tag
-	if err := tag.Capture([]string{tok.String(p.source)}); err != nil {
-		return "", p.errorAtToken(tok, "invalid tag: %v", err)
-	}
-
-	return tag, nil
+	return ast.NewTag(p.advance().String(p.source)), nil
 }
 
 // parseLink parses a LINK token and returns the link without the ^ prefix.
@@ -484,14 +468,7 @@ func (p *Parser) parseLink() (ast.Link, error) {
 	if !p.check(LINK) {
 		return "", p.errorAtEndOfPrevious("expected link")
 	}
-	tok := p.advance()
-
-	var link ast.Link
-	if err := link.Capture([]string{tok.String(p.source)}); err != nil {
-		return "", p.errorAtToken(tok, "invalid link: %v", err)
-	}
-
-	return link, nil
+	return ast.NewLink(p.advance().String(p.source)), nil
 }
 
 // parseMetadata parses the metadata lines below a directive or posting,
@@ -519,7 +496,6 @@ func (p *Parser) parseMetadata() ([]*ast.Metadata, error) {
 			return nil, err
 		}
 
-		// Parse the metadata value based on token type
 		value, err := p.parseMetadataValue(keyTok.Line)
 		if err != nil {
 			return nil, err
@@ -609,7 +585,7 @@ func (p *Parser) isMetadataKeyAt(n int) bool {
 	// The official lexer requires keys of at least two characters
 	// ([a-z][a-zA-Z0-9-_]+), a keyword included; a single-letter key is an
 	// invalid token, and a currency before a colon (/ESZ24:) is no key.
-	return (tok.Type == IDENT || p.isKeyword(tok.Type)) &&
+	return (tok.Type == IDENT || isKeyword(tok.Type)) &&
 		tok.Len() >= 2 &&
 		isLowercaseLetter(p.source[tok.Start]) &&
 		colon.Type == COLON &&
@@ -625,10 +601,8 @@ func (p *Parser) parseMetadataValue(line int) (*ast.MetadataValue, error) {
 		return nil, nil
 	}
 
-	// Parse based on token type with specific-to-general order
 	switch tok.Type {
 	case STRING:
-		// String (quoted) - most specific
 		str, err := p.parseString()
 		if err != nil {
 			return nil, err
@@ -636,7 +610,6 @@ func (p *Parser) parseMetadataValue(line int) (*ast.MetadataValue, error) {
 		return &ast.MetadataValue{StringValue: &str}, nil
 
 	case DATE:
-		// Date (ISO format)
 		date, err := p.parseDate()
 		if err != nil {
 			return nil, err
@@ -644,7 +617,6 @@ func (p *Parser) parseMetadataValue(line int) (*ast.MetadataValue, error) {
 		return &ast.MetadataValue{Date: date}, nil
 
 	case TAG:
-		// Tag (with # prefix)
 		tag, err := p.parseTag()
 		if err != nil {
 			return nil, err
@@ -656,7 +628,6 @@ func (p *Parser) parseMetadataValue(line int) (*ast.MetadataValue, error) {
 		return nil, p.errorAtToken(tok, "unexpected token %s %q", tok.Type, tok.String(p.source))
 
 	case ACCOUNT:
-		// Account (colon-separated)
 		account, err := p.parseAccount()
 		if err != nil {
 			return nil, err
@@ -726,7 +697,7 @@ func (p *Parser) parseCustomValue(line int) (*ast.CustomValue, error) {
 		return &ast.CustomValue{Date: date}, nil
 
 	case BOOL:
-		ident := p.internIdent(tok)
+		ident := p.intern(tok)
 		p.advance()
 		return &ast.CustomValue{BooleanValue: &ident}, nil
 
@@ -757,19 +728,11 @@ func (p *Parser) parseCustomValue(line int) (*ast.CustomValue, error) {
 	return nil, nil
 }
 
-// isKeyword returns true if the token type is a keyword.
-func (p *Parser) isKeyword(typ TokenType) bool {
-	switch typ {
-	case TXN, BALANCE, OPEN, CLOSE, COMMODITY, PAD, NOTE, DOCUMENT,
-		PRICE, EVENT, QUERY, CUSTOM, OPTION, INCLUDE, PLUGIN,
-		PUSHTAG, POPTAG, PUSHMETA, POPMETA:
-		return true
-	default:
-		return false
-	}
+// isKeyword reports whether the token type is a keyword, which the
+// constants list together.
+func isKeyword(typ TokenType) bool {
+	return typ >= TXN && typ <= POPMETA
 }
-
-// Helper methods for token navigation
 
 func (p *Parser) peek() Token {
 	if p.pos >= len(p.tokens) {
@@ -839,12 +802,9 @@ func (p *Parser) consume(typ TokenType, message string) error {
 	return p.errorAtToken(p.peek(), "%s", message)
 }
 
-// String interning helpers - deduplicate repeated strings for memory efficiency
-
-// internCurrency interns a currency identifier from a token.
-// Currency codes like USD, EUR, GBP are frequently repeated in large files,
-// so interning saves memory by maintaining a single copy per unique value.
-func (p *Parser) internCurrency(tok Token) string {
+// intern interns a token's text: a currency or an account, which a ledger
+// repeats on most lines.
+func (p *Parser) intern(tok Token) string {
 	return p.interner.InternBytes(tok.Bytes(p.source))
 }
 
@@ -853,12 +813,6 @@ func (p *Parser) internCurrency(tok Token) string {
 // (e.g., payees, narrations, account names).
 func (p *Parser) internString(s string) string {
 	return p.interner.Intern(s)
-}
-
-// internIdent interns an identifier from a token.
-// Used for identifiers that may be repeated (e.g., options, metadata keys).
-func (p *Parser) internIdent(tok Token) string {
-	return p.interner.InternBytes(tok.Bytes(p.source))
 }
 
 // finishDirective ends a dated directive's header, capturing its trailing
@@ -903,7 +857,7 @@ func (p *Parser) headerContinuation(offset int) (Token, bool) {
 func (p *Parser) finishHeader(offset int) error {
 	if tok, ok := p.headerContinuation(offset); ok {
 		pos := tokenPosition(tok, p.filename)
-		err := newErrorfWithSource(pos, p.calculateSourceRange(pos), "unexpected token %s %q", tok.Type, tok.String(p.source))
+		err := newErrorf(pos, "unexpected token %s %q", tok.Type, tok.String(p.source))
 		// beancount's grammar fails at the line break before the token,
 		// so it never reads what is written from there on: no account,
 		// whose name it would check, and no amount.
@@ -911,9 +865,8 @@ func (p *Parser) finishHeader(offset int) error {
 		for len(p.read) > 0 && p.readAt[len(p.read)-1] > tok.Start {
 			p.read, p.readAt = p.read[:len(p.read)-1], p.readAt[:len(p.readAt)-1]
 		}
-		var parseErr *ParseError
-		if i := p.tokenIndexAt(tok.Start); i > 0 && errors.As(err, &parseErr) {
-			parseErr.raisedAt = p.tokens[i-1].End
+		if i := p.tokenIndexAt(tok.Start); i > 0 {
+			err.raisedAt = p.tokens[i-1].End
 		}
 		return err
 	}
@@ -932,26 +885,12 @@ func (p *Parser) expectLineEnd(line int) error {
 	return nil
 }
 
-// Error helpers
-
-func (p *Parser) errorAtToken(tok Token, format string, args ...any) error {
-	pos := tokenPosition(tok, p.filename)
-	// Like beancount's lexer, which returns a string once it has read it,
-	// an error on a string spanning lines is on the line the string ends
-	// on.
-	if tok.Type == STRING {
-		text := strings.TrimRight(tok.String(p.source), "\r\n")
-		if last := strings.LastIndexAny(text, "\r\n"); last >= 0 {
-			pos.Line = p.endLine(tok)
-			pos.Column = len(text) - last
-			pos.Offset = tok.Start + last + 1
-		}
-	}
-	sourceRange := p.calculateSourceRange(pos)
+func (p *Parser) errorAtToken(tok Token, format string, args ...any) *ParseError {
+	pos := p.errorPosition(tok)
 	if tok.Type == ILLEGAL {
-		return newErrorfWithSource(pos, sourceRange, "%s", p.illegalTokenMessage(tok))
+		return newErrorf(pos, "%s", p.illegalTokenMessage(tok))
 	}
-	parseErr := newErrorfWithSource(pos, sourceRange, format, args...)
+	parseErr := newErrorf(pos, format, args...)
 	if pos.Offset != tok.Start {
 		// The grammar meets the string where it starts: the tokens read
 		// since the last error are counted up to there.
@@ -971,12 +910,11 @@ func (p *Parser) illegalTokenMessage(tok Token) string {
 	}
 }
 
-func (p *Parser) error(format string, args ...any) error {
+func (p *Parser) error(format string, args ...any) *ParseError {
 	tok := p.peek()
 	return p.errorAtToken(tok, format, args...)
 }
 
-// tokenPosition extracts position information from a token.
 func tokenPosition(tok Token, filename string) ast.Position {
 	return ast.Position{
 		Filename: filename,
@@ -986,7 +924,6 @@ func tokenPosition(tok Token, filename string) ast.Position {
 	}
 }
 
-// tokenPositionFromPeek extracts position from the current token.
 func (p *Parser) tokenPositionFromPeek() ast.Position {
 	return tokenPosition(p.peek(), p.filename)
 }
@@ -1011,49 +948,10 @@ func (p *Parser) positionAtEndOfPrevious() ast.Position {
 // This is used when a required token is missing in a sequence, so the error points
 // to where the token was expected (after the last valid token) rather than at the
 // next token's position (which might be on a different line).
-func (p *Parser) errorAtEndOfPrevious(format string, args ...any) error {
+func (p *Parser) errorAtEndOfPrevious(format string, args ...any) *ParseError {
 	// An invalid token where something else was expected is the cause.
 	if next := p.peek(); next.Type == ILLEGAL && next.Line == p.previous().Line {
 		return p.errorAtToken(next, format, args...)
 	}
-	pos := p.positionAtEndOfPrevious()
-	sourceRange := p.calculateSourceRange(pos)
-	return newErrorfWithSource(pos, sourceRange, format, args...)
-}
-
-// calculateSourceRange determines the byte range in source that contains context lines around the error position.
-// This includes 2 lines before and 1 line after the error line for context display.
-func (p *Parser) calculateSourceRange(pos ast.Position) SourceRange {
-	if p.lineStarts == nil {
-		p.lineStarts = lineStarts(p.source)
-	}
-
-	// pos.Line is 1-based
-	wantStart := min(max(pos.Line-2, 1), len(p.lineStarts)) // show 2 lines before
-	wantEnd := pos.Line + 1                                 // show 1 line after (inclusive)
-
-	startOffset := p.lineStarts[wantStart-1]
-	endOffset := len(p.source)
-	if wantEnd < len(p.lineStarts) {
-		// The last byte of the line break ending line wantEnd.
-		endOffset = p.lineStarts[wantEnd] - 1
-	}
-
-	return SourceRange{
-		StartOffset: startOffset,
-		EndOffset:   endOffset,
-		Source:      p.source[startOffset:endOffset],
-	}
-}
-
-// lineStarts returns the byte offset where each line of source starts,
-// breaking lines after each \n like the lexer.
-func lineStarts(source []byte) []int {
-	starts := []int{0}
-	for i, ch := range source {
-		if ch == '\n' {
-			starts = append(starts, i+1)
-		}
-	}
-	return starts
+	return newErrorf(p.positionAtEndOfPrevious(), format, args...)
 }

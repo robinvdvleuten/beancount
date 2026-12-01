@@ -1,6 +1,6 @@
 package parser
 
-// Interner implements string interning to reduce memory usage.
+// stringInterner implements string interning to reduce memory usage.
 // Provides approximately 10-15% memory reduction for typical Beancount files.
 //
 // Many strings repeat throughout a beancount file:
@@ -10,17 +10,17 @@ package parser
 //
 // By maintaining a pool of canonical strings, we can reuse the same
 // string instance for all occurrences, reducing memory allocations.
-type Interner struct {
+type stringInterner struct {
 	pool map[string]string
 }
 
-// NewInterner creates a new string interner with the given initial capacity.
+// newInterner creates a new string interner with the given initial capacity.
 // For a typical beancount file, capacity should be:
 // - ~1000 for account names
 // - ~10-20 for currencies
 // - Variable for payees
-func NewInterner(capacity int) *Interner {
-	return &Interner{
+func newInterner(capacity int) *stringInterner {
+	return &stringInterner{
 		pool: make(map[string]string, capacity),
 	}
 }
@@ -28,7 +28,7 @@ func NewInterner(capacity int) *Interner {
 // Intern returns the canonical version of the string.
 // If the string is already in the pool, returns the existing instance.
 // Otherwise, adds it to the pool and returns it.
-func (i *Interner) Intern(s string) string {
+func (i *stringInterner) Intern(s string) string {
 	if interned, ok := i.pool[s]; ok {
 		return interned
 	}
@@ -38,7 +38,7 @@ func (i *Interner) Intern(s string) string {
 
 // InternBytes converts a byte slice to a string and interns it.
 // This is the common case when working with tokens from the lexer.
-func (i *Interner) InternBytes(b []byte) string {
+func (i *stringInterner) InternBytes(b []byte) string {
 	// Fast path: check if we already have this string
 	// Note: This creates a temporary string for the map lookup,
 	// but Go's compiler optimizes this in many cases.
@@ -46,13 +46,6 @@ func (i *Interner) InternBytes(b []byte) string {
 	if interned, ok := i.pool[s]; ok {
 		return interned
 	}
-	// Only allocate once and store in pool
 	i.pool[s] = s
 	return s
-}
-
-// Size returns the number of unique strings in the intern pool.
-// Useful for diagnostics and testing.
-func (i *Interner) Size() int {
-	return len(i.pool)
 }
