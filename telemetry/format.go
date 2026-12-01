@@ -15,25 +15,19 @@ import (
 //	│  └─ Merge ASTs: 5ms
 //	└─ Process Ledger: 40ms
 func formatTimingTree(w io.Writer, root *timerNode) {
-	// Calculate duration
 	duration := root.end.Sub(root.start)
 
-	// Format root node
 	_, _ = fmt.Fprintf(w, "%s: %s\n", root.name, formatDuration(duration))
 
-	// Format children recursively
 	for i, child := range root.children {
 		isLast := i == len(root.children)-1
 		formatNode(w, child, "", isLast)
 	}
 }
 
-// formatNode recursively formats a node and its children.
 func formatNode(w io.Writer, node *timerNode, prefix string, isLast bool) {
-	// Calculate duration
 	duration := node.end.Sub(node.start)
 
-	// Choose tree characters
 	var branch, extension string
 	if isLast {
 		branch = "└─ "
@@ -43,34 +37,15 @@ func formatNode(w io.Writer, node *timerNode, prefix string, isLast bool) {
 		extension = "│  "
 	}
 
-	// Use structured config for metrics calculation if available
 	timerName := node.name
-	if node.config != nil {
-		config := *node.config
-		if config.Count > 0 {
-			durationMs := float64(duration.Nanoseconds()) / 1e6
-			if durationMs > 0 {
-				rate := float64(config.Count) / durationMs
-				// Calculate average time per item
-				avgTimePerItem := duration / time.Duration(config.Count)
-
-				if config.Unit == "transactions" {
-					// For transactions, show count, rate, and average time per transaction
-					timerName = fmt.Sprintf("%s (%d %s, %.1f/ms, %v avg)",
-						config.Name, config.Count, config.Unit, rate, avgTimePerItem.Round(time.Microsecond))
-				} else {
-					// For other units (directives, etc.), show count, rate, and average time per item
-					timerName = fmt.Sprintf("%s (%d %s, %.1f/ms, %v avg)",
-						config.Name, config.Count, config.Unit, rate, avgTimePerItem.Round(time.Microsecond))
-				}
-			}
-		}
+	if durationMs := float64(duration.Nanoseconds()) / 1e6; node.count > 0 && durationMs > 0 {
+		rate := float64(node.count) / durationMs
+		average := (duration / time.Duration(node.count)).Round(time.Microsecond)
+		timerName = fmt.Sprintf("%s (%d %s, %.1f/ms, %v avg)", node.name, node.count, node.unit, rate, average)
 	}
 
-	// Format this node
 	_, _ = fmt.Fprintf(w, "%s%s%s: %s\n", prefix, branch, timerName, formatDuration(duration))
 
-	// Format children
 	childPrefix := prefix + extension
 	for i, child := range node.children {
 		childIsLast := i == len(node.children)-1
@@ -83,7 +58,6 @@ func formatNode(w io.Writer, node *timerNode, prefix string, isLast bool) {
 // Prefixes with ~ when rounding loses significant precision.
 func formatDuration(d time.Duration) string {
 	if d < time.Millisecond {
-		// Show microseconds for very fast operations (< 1ms)
 		us := float64(d) / float64(time.Microsecond)
 		return fmt.Sprintf("%.0fµs", us)
 	}

@@ -1,156 +1,119 @@
-// Package telemetry provides hierarchical timing collection for operations.
-// It allows tracking operation durations in a tree structure for detailed
-// performance analysis.
+// Package telemetry times operations as a tree, for --telemetry.
 //
-// The telemetry system uses the context pattern for non-intrusive instrumentation.
-// Collectors are passed through context and can be enabled/disabled without
-// changing function signatures.
+// A Collector travels in the context, so instrumented code needs no extra
+// parameter and costs nothing when no collector is set:
 //
-// Example usage:
-//
-//	// Create a timing collector
-//	collector := telemetry.NewTimingCollector()
-//	ctx := telemetry.WithCollector(context.Background(), collector)
-//
-//	// Instrument operations
-//	timer := collector.Start("Load file")
+//	timer := telemetry.FromContext(ctx).Start("loader.parse main.beancount")
 //	defer timer.End()
 //
-//	// Nested operations
-//	childTimer := timer.Child("Parse")
-//	// ... work ...
-//	childTimer.End()
-//
-//	// Print report
-//	collector.Report(os.Stderr)
+// A timer started while another is running nests under it, so timers end in
+// the reverse of the order they started in, and one collector times one
+// goroutine's work.
 package telemetry
 
 import (
 	"context"
 	"io"
+	"sync"
+	"time"
 )
 
-// contextKey is a private type for context keys to avoid collisions
-type contextKey int
-
-const (
-	collectorKey contextKey = iota
-	rootTimerKey
-)
-
-// Collector is the main interface for collecting telemetry data.
-// Implementations can collect timings, metrics, or other telemetry data.
-//
-// Collector implementations must be safe for concurrent use. Multiple goroutines
-// can call Start() and StartStructured() simultaneously to create independent
-// timer trees. However, individual Timer instances returned by these methods are
-// not safe for concurrent use (see Timer documentation for details).
+// Collector times operations.
 type Collector interface {
-	// Start begins timing an operation and returns a Timer.
-	// The timer should be ended with End() when the operation completes.
-	// This method is safe for concurrent calls.
+	// Start begins timing an operation, nested under the one still running.
 	Start(name string) Timer
 
-	// StartStructured begins timing an operation with structured configuration
-	// and returns a StructuredTimer for metrics-enhanced formatting.
-	// This method is safe for concurrent calls.
-	StartStructured(config TimerConfig) StructuredTimer
+	// StartCounted is Start for an operation over count items, which the
+	// report states with their rate (unit names the items: "directives").
+	StartCounted(name string, count int, unit string) Timer
 
-	// Report outputs the collected telemetry to a writer.
-	// The format is implementation-specific.
+	// Report writes the timings collected so far.
 	Report(w io.Writer)
 }
 
-// TimerConfig holds structured data for timers that need metrics calculation.
-type TimerConfig struct {
-	Name  string // Timer name (e.g., "ledger.processing")
-	Count int    // Number of items processed (e.g., directive count)
-	Unit  string // Unit of items (e.g., "directives", "transactions", "total")
-}
-
-// Timer tracks a single operation's timing.
-// Timers support hierarchical nesting via Child().
-//
-// Timers are not safe for concurrent use. Each goroutine should create its own
-// independent timer tree by calling Collector.Start() or Collector.StartStructured().
-// A timer and all its child timers must be used from a single goroutine. This
-// design matches the typical use case of profiling sequential operations within
-// a single execution path.
-//
-// The Collector itself is safe for concurrent calls to Start() and StartStructured(),
-// allowing multiple goroutines to create independent timer trees simultaneously.
-//
-// Example safe usage:
-//
-//	// Single-threaded sequential profiling (typical use case)
-//	timer := collector.Start("parent operation")
-//	defer timer.End()
-//	childTimer := timer.Child("child operation")
-//	childTimer.End()
-//
-//	// Multiple goroutines with independent timers (safe)
-//	go func() {
-//	    timer := collector.Start("goroutine 1")
-//	    defer timer.End()
-//	}()
-//	go func() {
-//	    timer := collector.Start("goroutine 2")
-//	    defer timer.End()
-//	}()
-//
-// Example unsafe usage (data race):
-//
-//	// ❌ DON'T: Share timer across goroutines
-//	timer := collector.Start("parent")
-//	go func() {
-//	    timer.Child("goroutine 1") // Race condition!
-//	}()
-//	go func() {
-//	    timer.Child("goroutine 2") // Race condition!
-//	}()
+// Timer is a running operation.
 type Timer interface {
-	// End stops the timer and records the duration.
+	// End stops the timer.
 	End()
-
-	// Child creates a nested timer under this timer.
-	// The child timer will appear nested in the output.
-	Child(name string) Timer
 }
 
-// StructuredTimer extends Timer with access to configuration data.
-// Like Timer, StructuredTimer is not safe for concurrent use. See Timer
-// documentation for concurrency constraints and usage examples.
-type StructuredTimer interface {
-	Timer
-	Config() TimerConfig
-}
+type collectorKey struct{}
 
-// WithCollector adds a collector to a context.
-// The collector can be retrieved later with FromContext.
+// WithCollector returns a context whose FromContext is collector.
 func WithCollector(ctx context.Context, collector Collector) context.Context {
-	return context.WithValue(ctx, collectorKey, collector)
+	return context.WithValue(ctx, collectorKey{}, collector)
 }
 
-// FromContext extracts the collector from context.
-// If no collector is present, returns a NoOpCollector that does nothing.
+// FromContext returns the context's collector, or one that does nothing.
 func FromContext(ctx context.Context) Collector {
-	if collector, ok := ctx.Value(collectorKey).(Collector); ok {
+	if collector, ok := ctx.Value(collectorKey{}).(Collector); ok {
 		return collector
 	}
-	return noOpCollector{}
+	return noOp{}
 }
 
-// WithRootTimer adds the root timer to a context.
-// The root timer can be retrieved later with RootTimerFromContext.
-func WithRootTimer(ctx context.Context, timer Timer) context.Context {
-	return context.WithValue(ctx, rootTimerKey, timer)
+type noOp struct{}
+
+func (noOp) Start(string) Timer                     { return noOp{} }
+func (noOp) StartCounted(string, int, string) Timer { return noOp{} }
+func (noOp) Report(io.Writer)                       {}
+func (noOp) End()                                   {}
+
+// TimingCollector collects timings as a tree and reports them nested.
+type TimingCollector struct {
+	mu      sync.Mutex
+	roots   []*timerNode
+	current *timerNode
 }
 
-// RootTimerFromContext extracts the root timer from context.
-// If no root timer is present, returns nil.
-func RootTimerFromContext(ctx context.Context) Timer {
-	if timer, ok := ctx.Value(rootTimerKey).(Timer); ok {
-		return timer
+// timerNode is one timed operation. It is its own Timer.
+type timerNode struct {
+	collector *TimingCollector
+	name      string
+	count     int
+	unit      string
+	start     time.Time
+	end       time.Time
+	parent    *timerNode
+	children  []*timerNode
+}
+
+// NewTimingCollector returns an empty collector.
+func NewTimingCollector() *TimingCollector {
+	return &TimingCollector{}
+}
+
+func (c *TimingCollector) Start(name string) Timer {
+	return c.StartCounted(name, 0, "")
+}
+
+func (c *TimingCollector) StartCounted(name string, count int, unit string) Timer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	node := &timerNode{collector: c, name: name, count: count, unit: unit, start: time.Now(), parent: c.current}
+	if c.current == nil {
+		c.roots = append(c.roots, node)
+	} else {
+		c.current.children = append(c.current.children, node)
 	}
-	return nil
+	c.current = node
+	return node
+}
+
+func (n *timerNode) End() {
+	n.collector.mu.Lock()
+	defer n.collector.mu.Unlock()
+
+	n.end = time.Now()
+	n.collector.current = n.parent
+}
+
+func (c *TimingCollector) Report(w io.Writer) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for _, root := range c.roots {
+		formatTimingTree(w, root)
+	}
 }
