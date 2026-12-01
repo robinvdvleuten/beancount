@@ -9,19 +9,6 @@
 // When following includes, the loader resolves relative paths from the directory of
 // the file containing the include directive, and deduplicates files that are included
 // multiple times.
-//
-// Example usage:
-//
-//	// Load a single file without following includes
-//	ldr := loader.New()
-//	result, err := ldr.Load(ctx, loader.Source{Path: "main.beancount"})
-//
-//	// Load with recursive include resolution
-//	ldr := loader.New(loader.WithFollowIncludes())
-//	result, err := ldr.Load(ctx, loader.Source{Path: "main.beancount"})
-//
-//	// Load a ledger read from stdin
-//	result, err := ldr.Load(ctx, loader.Stdin(data))
 package loader
 
 import (
@@ -50,7 +37,7 @@ type LoadResult struct {
 	Root string
 	// Includes contains the absolute paths of all included files (not
 	// including the root), in the order they were loaded. This is only
-	// populated when FollowIncludes is enabled.
+	// populated when includes are followed (WithFollowIncludes).
 	Includes []string
 	// Diagnostics contains non-fatal warnings produced while loading.
 	Diagnostics []error
@@ -154,26 +141,22 @@ func (e *DocumentRootError) GetPosition() ast.Position { return e.Option.Positio
 // Loader handles loading and parsing of Beancount files with optional include resolution.
 // It provides configurable behavior for handling include directives, supporting both simple
 // single-file parsing and recursive loading with file merging.
-//
-// Configure the loader using functional options passed to New:
-//
-//	loader := New(WithFollowIncludes())
 type Loader struct {
-	// FollowIncludes determines whether to recursively load included files.
+	// followIncludes determines whether to recursively load included files.
 	// When false, only the specified file is parsed and ast.Includes is preserved.
 	// When true, all included files are recursively loaded and merged into a single AST.
-	FollowIncludes bool
+	followIncludes bool
 
-	// DiscoverDocuments generates Document directives from the directory
+	// discoverDocuments generates Document directives from the directory
 	// trees declared by the documents option, like beancount's default
 	// beancount.ops.documents plugin. Formatting-only consumers should
 	// leave this off: bean-format never runs document discovery.
-	DiscoverDocuments bool
+	discoverDocuments bool
 
-	// SyntaxRecovery keeps loading past syntax errors, like beancount: each
+	// syntaxRecovery keeps loading past syntax errors, like beancount: each
 	// one becomes a diagnostic and drops only the directive it is in.
 	// Without it, the first syntax error fails the load.
-	SyntaxRecovery bool
+	syntaxRecovery bool
 }
 
 // Option configures how files are loaded.
@@ -192,7 +175,7 @@ type Option func(*Loader)
 //   - No path resolution or validation occurs
 func WithFollowIncludes() Option {
 	return func(l *Loader) {
-		l.FollowIncludes = true
+		l.followIncludes = true
 	}
 }
 
@@ -200,23 +183,21 @@ func WithFollowIncludes() Option {
 // directory trees declared by the documents option.
 func WithDocumentsDiscovery() Option {
 	return func(l *Loader) {
-		l.DiscoverDocuments = true
+		l.discoverDocuments = true
 	}
 }
 
 // WithSyntaxRecovery keeps loading past syntax errors, reporting them as
-// diagnostics (see Loader.SyntaxRecovery).
+// diagnostics (see Loader.syntaxRecovery).
 func WithSyntaxRecovery() Option {
 	return func(l *Loader) {
-		l.SyntaxRecovery = true
+		l.syntaxRecovery = true
 	}
 }
 
 // New creates a new Loader with the given options.
 func New(opts ...Option) *Loader {
-	l := &Loader{
-		FollowIncludes: false, // Default: don't follow includes
-	}
+	l := &Loader{}
 
 	for _, opt := range opts {
 		opt(l)
@@ -259,17 +240,14 @@ func (s Source) read() ([]byte, error) {
 // Load parses a source with optional recursive include resolution. Every
 // option applies alike to a file and to text given as Data.
 func (l *Loader) Load(ctx context.Context, src Source) (*LoadResult, error) {
-	// Extract telemetry collector from context
 	collector := telemetry.FromContext(ctx)
 
-	// Get absolute path for the root file
 	absPath, err := filepath.Abs(src.Path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve absolute path for %s: %w", src.Path, err)
 	}
 
-	if !l.FollowIncludes {
-		// Simple case: just parse the single file
+	if !l.followIncludes {
 		parseTimer := collector.Start(fmt.Sprintf("loader.parse %s", filepath.Base(src.Path)))
 		defer parseTimer.End()
 
@@ -277,11 +255,11 @@ func (l *Loader) Load(ctx context.Context, src Source) (*LoadResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		result, diagnostics, err := parseFile(ctx, src.Path, data, l.SyntaxRecovery)
+		result, diagnostics, err := parseFile(ctx, src.Path, data, l.syntaxRecovery)
 		if err != nil {
 			return nil, err
 		}
-		if l.DiscoverDocuments {
+		if l.discoverDocuments {
 			diagnostics = append(diagnostics, discoverDocuments(result, absPath)...)
 		}
 		return &LoadResult{
@@ -293,16 +271,12 @@ func (l *Loader) Load(ctx context.Context, src Source) (*LoadResult, error) {
 		}, nil
 	}
 
-	// Recursive loading with include resolution
-	// Use root timer for hierarchy if available, otherwise create flat timers
-	rootTimer := telemetry.RootTimerFromContext(ctx)
 	state := &loaderState{
 		visited:        make(map[string]bool),
 		sources:        make(map[string][]byte),
 		collector:      collector,
-		rootTimer:      rootTimer,
 		root:           absPath,
-		syntaxRecovery: l.SyntaxRecovery,
+		syntaxRecovery: l.syntaxRecovery,
 	}
 
 	ast, err := state.loadRecursive(ctx, src)
@@ -313,7 +287,7 @@ func (l *Loader) Load(ctx context.Context, src Source) (*LoadResult, error) {
 	// The included files, in the order they were loaded: the root is first.
 	includes := state.order[1:]
 
-	if l.DiscoverDocuments {
+	if l.discoverDocuments {
 		state.diagnostics = append(state.diagnostics, discoverDocuments(ast, absPath)...)
 	}
 
@@ -408,11 +382,10 @@ func discoverDocuments(tree *ast.AST, rootFile string) []error {
 
 // loaderState tracks state during recursive loading.
 type loaderState struct {
-	visited        map[string]bool     // Absolute paths of files already loaded
-	order          []string            // The same paths, in the order they were loaded
-	sources        map[string][]byte   // Text of each file read, by the filename its positions carry
-	collector      telemetry.Collector // Telemetry collector for tracking load operations
-	rootTimer      telemetry.Timer     // Root check timer from context
+	visited        map[string]bool   // Absolute paths of files already loaded
+	order          []string          // The same paths, in the order they were loaded
+	sources        map[string][]byte // Text of each file read, by the filename its positions carry
+	collector      telemetry.Collector
 	root           string
 	diagnostics    []error
 	syntaxRecovery bool
@@ -439,14 +412,11 @@ func parseFile(ctx context.Context, filename string, data []byte, recovery bool)
 		return tree, diagnostics, nil
 	}
 	if err != nil {
-		return nil, nil, parser.NewParseErrorWithSource(filename, err, data)
+		return nil, nil, err
 	}
 	return tree, nil, nil
 }
 
-// loadRecursive recursively loads a file and all its includes.
-// When l.rootTimer is set, creates hierarchical child timers.
-// When l.rootTimer is nil, creates flat root-level timers.
 func (l *loaderState) loadRecursive(ctx context.Context, src Source) (*ast.AST, error) {
 	filename := src.Path
 	// Get absolute path for deduplication
@@ -455,7 +425,6 @@ func (l *loaderState) loadRecursive(ctx context.Context, src Source) (*ast.AST, 
 		return nil, fmt.Errorf("failed to resolve absolute path for %s: %w", src.Path, err)
 	}
 
-	// Check if already visited (deduplication - same file included multiple times)
 	if l.visited[absPath] {
 		// Return empty AST - this file was already processed
 		return &ast.AST{}, nil
@@ -463,51 +432,27 @@ func (l *loaderState) loadRecursive(ctx context.Context, src Source) (*ast.AST, 
 	l.visited[absPath] = true
 	l.order = append(l.order, absPath)
 
-	// Create load timer - hierarchical or flat depending on rootTimer presence
-	var loadTimer telemetry.Timer
-	if l.rootTimer != nil {
-		// Hierarchical: create child timer under root
-		loadTimer = l.rootTimer.Child(fmt.Sprintf("loader.load %s", filepath.Base(filename)))
-	} else {
-		// Flat: create root-level timer
-		loadTimer = l.collector.Start(fmt.Sprintf("loader.load %s", filepath.Base(filename)))
-	}
+	loadTimer := l.collector.Start(fmt.Sprintf("loader.load %s", filepath.Base(filename)))
+	defer loadTimer.End()
+	parseTimer := l.collector.Start("loader.parse")
 
-	// Create parse timer - always as child of load timer
-	var parseTimer telemetry.Timer
-	if l.rootTimer != nil {
-		// Hierarchical: simple child name
-		parseTimer = loadTimer.Child("loader.parse")
-	} else {
-		// Flat: include filename in child name
-		parseTimer = loadTimer.Child(fmt.Sprintf("loader.parse %s", filepath.Base(filename)))
-	}
-
-	// Read and parse the file
 	data, err := src.read()
 	if err != nil {
 		parseTimer.End()
-		loadTimer.End()
 		return nil, err
 	}
 	l.sources[filename] = data
 
 	result, syntaxErrs, err := parseFile(ctx, filename, data, l.syntaxRecovery)
 	parseTimer.End()
-
 	if err != nil {
-		loadTimer.End()
 		return nil, err
 	}
 	l.diagnostics = append(l.diagnostics, syntaxErrs...)
 
 	// Unbalanced pushes and pops are non-fatal load errors, per file.
-	pushPopErrors, err := prepareLoadedAST(result)
-	if err != nil {
-		loadTimer.End()
-		return nil, err
-	}
-	l.diagnostics = append(l.diagnostics, pushPopErrors...)
+	l.diagnostics = append(l.diagnostics, ast.ApplyPushPopDirectives(result)...)
+	result.Directives.Sort()
 
 	// Like beancount, an included file's options are checked and then
 	// ignored: an invalid one is an error, a valid one a warning.
@@ -521,35 +466,17 @@ func (l *loaderState) loadRecursive(ctx context.Context, src Source) (*ast.AST, 
 		}
 	}
 
-	// If no includes, end and return
 	if len(result.Includes) == 0 {
-		loadTimer.End()
 		result.Includes = nil // Clear includes since we're in follow mode
 		return result, nil
 	}
 
-	// Create merge timer as child of load timer
-	mergeTimer := loadTimer.Child("ast.merging")
-
-	// For flat mode, end load timer before recursive calls to reset current to nil,
-	// allowing included files to create root-level timers
-	if l.rootTimer == nil {
-		loadTimer.End()
-	} else {
-		// For hierarchical mode, keep load timer active
-		// (it will be ended when we return)
-		defer loadTimer.End()
-	}
-
-	// Recursively load all includes and merge
 	baseDir := filepath.Dir(absPath)
 	var includedASTs []*ast.AST
 
 	for _, inc := range result.Includes {
-		// Check for cancellation
 		select {
 		case <-ctx.Done():
-			mergeTimer.End()
 			return nil, ctx.Err()
 		default:
 		}
@@ -573,10 +500,8 @@ func (l *loaderState) loadRecursive(ctx context.Context, src Source) (*ast.AST, 
 				continue
 			}
 
-			// Recursively load the included file
 			includedAST, err := l.loadRecursive(ctx, Source{Path: path})
 			if err != nil {
-				mergeTimer.End()
 				// Don't wrap ParseError - it already contains full path information
 				// Just propagate the error up the include chain
 				return nil, err
@@ -586,11 +511,9 @@ func (l *loaderState) loadRecursive(ctx context.Context, src Source) (*ast.AST, 
 		}
 	}
 
-	// Merge ASTs
-	merged := mergeASTs(result, includedASTs...)
-	mergeTimer.End()
-
-	return merged, nil
+	mergeTimer := l.collector.Start("ast.merging")
+	defer mergeTimer.End()
+	return mergeASTs(result, includedASTs...), nil
 }
 
 // mergeASTs combines a main AST with multiple included ASTs.
@@ -600,16 +523,11 @@ func (l *loaderState) loadRecursive(ctx context.Context, src Source) (*ast.AST, 
 func mergeASTs(main *ast.AST, included ...*ast.AST) *ast.AST {
 	result := &ast.AST{
 		Directives: make(ast.Directives, 0, len(main.Directives)),
-		Options:    main.Options,   // Main file options take precedence
-		Includes:   nil,            // All includes resolved, so clear this
-		Plugins:    main.Plugins,   // Included files' plugins do not run
-		Pushtags:   main.Pushtags,  // Start with main file pushtags
-		Poptags:    main.Poptags,   // Start with main file poptags
-		Pushmetas:  main.Pushmetas, // Start with main file pushmetas
-		Popmetas:   main.Popmetas,  // Start with main file popmetas
+		Options:    main.Options, // Main file options take precedence
+		Includes:   nil,          // All includes resolved, so clear this
+		Plugins:    main.Plugins, // Included files' plugins do not run
 	}
 
-	// Add main file directives
 	result.Directives = append(result.Directives, main.Directives...)
 
 	// Add directives, and the amounts of dropped ones, from all included files
@@ -619,15 +537,9 @@ func mergeASTs(main *ast.AST, included ...*ast.AST) *ast.AST {
 		result.DroppedAmounts = append(result.DroppedAmounts, inc.DroppedAmounts...)
 	}
 
-	_ = ast.SortDirectives(result)
-	ast.MarkPushPopDirectivesApplied(result)
+	result.Directives.Sort()
 
 	return result
-}
-
-func prepareLoadedAST(tree *ast.AST) ([]error, error) {
-	pushPopErrors := ast.ApplyPushPopDirectives(tree)
-	return pushPopErrors, ast.SortDirectives(tree)
 }
 
 // mentionedAccounts returns every account a directive of tree names.
