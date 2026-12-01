@@ -11,8 +11,6 @@ import (
 	"github.com/robinvdvleuten/beancount/diagnostic"
 )
 
-// writeJSONResponse writes a JSON response to the http.ResponseWriter.
-// If encoding fails, it writes an error response.
 func writeJSONResponse(w http.ResponseWriter, data any) {
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(data); err != nil {
@@ -21,7 +19,6 @@ func writeJSONResponse(w http.ResponseWriter, data any) {
 }
 
 // Files represents the loaded beancount files (root + includes).
-// Matches the structure of window.__files in the frontend.
 type Files struct {
 	Root     string   `json:"root"`
 	Includes []string `json:"includes"`
@@ -47,28 +44,23 @@ func (e *sourceError) Error() string {
 }
 
 // positionedError is an error of a loaded ledger as the web API sends it:
-// its kind as type, its message starting with its Error line, and its
-// position, so the editor marks its line.
+// its kind as type, its message, and its position, so the editor marks its
+// line.
 type positionedError struct{ diagnostic.Positioned }
 
 func (e positionedError) MarshalJSON() ([]byte, error) {
 	return json.Marshal(map[string]any{
 		"type":     e.Kind(),
-		"message":  e.Error(),
+		"message":  e.Message(),
 		"position": e.GetPosition(),
 	})
 }
 
-// jsonSafeSourceError returns err as the web API marshals it: as itself
-// when it marshals itself (a ledger error, which adds its account and
-// date), from its shape when it has one, and otherwise as a LoadError with
-// its message.
+// jsonSafeSourceError returns err as the web API marshals it: from its
+// shape when it has one, and otherwise as a LoadError with its message.
 func jsonSafeSourceError(err error) error {
 	if err == nil {
 		return nil
-	}
-	if _, ok := err.(json.Marshaler); ok {
-		return err
 	}
 	if positioned, ok := err.(diagnostic.Positioned); ok {
 		return positionedError{positioned}
@@ -137,7 +129,6 @@ func (s *Server) handlePutSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Conflict detection: compare fingerprints if provided
 	if request.Fingerprint != "" && !request.Force {
 		currentContent, err := os.ReadFile(filename)
 		if err == nil {
@@ -153,7 +144,6 @@ func (s *Server) handlePutSource(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Write file (outside lock)
 	if err := os.WriteFile(filename, []byte(request.Source), 0600); err != nil {
 		http.Error(w, "Failed to write file", http.StatusInternalServerError)
 		return

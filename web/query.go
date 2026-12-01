@@ -36,7 +36,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 	if format == "" {
 		format = query.FormatText
 	}
-	if format != query.FormatText && format != query.FormatCSV {
+	if !format.Valid() {
 		http.Error(w, "invalid format: "+request.Format, http.StatusBadRequest)
 		return
 	}
@@ -48,7 +48,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var output strings.Builder
-	if err := query.Run(r.Context(), qctx, strings.TrimSpace(request.Query), format, false, &output); err != nil {
+	if err := query.Run(r.Context(), qctx, request.Query, format, false, &output); err != nil {
 		var queryErr *query.Error
 		if !errors.As(err, &queryErr) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

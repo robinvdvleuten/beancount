@@ -69,7 +69,7 @@ func (s *Server) handleGetBalances(w http.ResponseWriter, r *http.Request) {
 	if typesParam := r.URL.Query().Get("types"); typesParam != "" {
 		for _, t := range strings.Split(typesParam, ",") {
 			typeName := strings.TrimSpace(t)
-			accountType, ok := l.GetAccountTypeFromName(typeName)
+			accountType, ok := l.Config().GetAccountTypeFromName(typeName)
 			if !ok {
 				http.Error(w, "invalid account type: "+t, http.StatusBadRequest)
 				return

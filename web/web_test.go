@@ -22,7 +22,7 @@ func TestServerStartStopsWhenContextIsCanceled(t *testing.T) {
 	assert.NoError(t, err)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	server := New(0, ledgerFile)
+	server := New(0, ledgerFile, "", "")
 	done := make(chan error, 1)
 	go func() {
 		done <- server.Start(ctx)
@@ -62,7 +62,6 @@ func TestAPISource(t *testing.T) {
 		response := decodeSourceResponse(t, rec)
 		assert.Equal(t, testContent, response["source"].(string))
 		assert.NotEqual(t, nil, response["errors"])
-		// Verify files are included in response
 		files := response["files"].(map[string]interface{})
 		assert.True(t, strings.HasSuffix(files["root"].(string), tmpFile.Name()))
 		assert.NotEqual(t, nil, files["includes"])
@@ -81,7 +80,6 @@ func TestAPISource(t *testing.T) {
 	})
 
 	t.Run("FileNotInAllowlist", func(t *testing.T) {
-		// Create a file that exists but is not in the allowlist
 		otherFile, err := os.CreateTemp("", "other-*.beancount")
 		assert.NoError(t, err)
 		defer func() { _ = os.Remove(otherFile.Name()) }()
@@ -124,7 +122,6 @@ func TestAPISource(t *testing.T) {
 
 		response := decodeSourceResponse(t, rec)
 		assert.Equal(t, updatedContent, response["source"].(string))
-		// Verify files are included in PUT response
 		files := response["files"].(map[string]interface{})
 		assert.True(t, strings.HasSuffix(files["root"].(string), tmpFile.Name()))
 
@@ -134,7 +131,6 @@ func TestAPISource(t *testing.T) {
 	})
 
 	t.Run("PutToFileNotInAllowlist", func(t *testing.T) {
-		// Try to write to a file that's not in the allowlist
 		otherFile, err := os.CreateTemp("", "other-*.beancount")
 		assert.NoError(t, err)
 		defer func() { _ = os.Remove(otherFile.Name()) }()
@@ -174,12 +170,10 @@ func TestAPISource(t *testing.T) {
 		// Should still return 200 — file was saved even if parse fails
 		assert.Equal(t, http.StatusOK, rec.Code)
 
-		// File should contain the new content
 		content, err := os.ReadFile(tmpFile.Name())
 		assert.NoError(t, err)
 		assert.Equal(t, invalidContent, string(content))
 
-		// Response should still be valid JSON with source
 		response := decodeSourceResponse(t, rec)
 		assert.Equal(t, invalidContent, response["source"].(string))
 		assertParseError(t, response)
@@ -207,7 +201,6 @@ func TestAPISource(t *testing.T) {
 	})
 
 	t.Run("GetWithValidationError", func(t *testing.T) {
-		// Create a new server with a file containing validation errors
 		tmpFileErr, err := os.CreateTemp("", "test-validation-*.beancount")
 		assert.NoError(t, err)
 		defer func() { _ = os.Remove(tmpFileErr.Name()) }()
@@ -461,7 +454,6 @@ func TestAPIAccounts(t *testing.T) {
 
 		assert.Equal(t, 3, len(response.Accounts))
 
-		// Verify accounts are sorted alphabetically
 		assert.Equal(t, "Assets:Checking", response.Accounts[0].Name)
 		assert.Equal(t, "Assets", response.Accounts[0].Type)
 
@@ -589,7 +581,7 @@ func TestAPISourceLoadErrorsKeepTypeAndPosition(t *testing.T) {
 		position, ok := sourceErr["position"].(map[string]any)
 		assert.True(t, ok, "error without position: %v", sourceErr)
 		assert.Equal[any](t, ledgerFile, position["filename"])
-		assert.True(t, strings.HasPrefix(sourceErr["message"].(string), ledgerFile+":"), "%v", sourceErr)
+		assert.False(t, strings.Contains(sourceErr["message"].(string), ledgerFile), "%v", sourceErr)
 		lines[sourceErr["type"].(string)] = position["line"].(float64)
 	}
 	assert.Equal(t, map[string]float64{

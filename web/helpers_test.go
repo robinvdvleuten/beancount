@@ -23,7 +23,7 @@ func newTestHandler(t *testing.T, path string) http.Handler {
 // reload it after an edit, to watch its files, or to set its options.
 func newTestServer(t *testing.T, path string) (*Server, http.Handler) {
 	t.Helper()
-	server := New(8080, path)
+	server := New(8080, path, "", "")
 	_, _, err := server.reloadLedger(context.Background())
 	assert.NoError(t, err)
 	return server, router(t, server)
@@ -34,7 +34,7 @@ func newTestServer(t *testing.T, path string) (*Server, http.Handler) {
 // same. It fails the test when the load goes on.
 func newFailedTestHandler(t *testing.T, path string) http.Handler {
 	t.Helper()
-	server := New(8080, path)
+	server := New(8080, path, "", "")
 	_, _, err := server.reloadLedger(context.Background())
 	assert.Error(t, err)
 	return router(t, server)
@@ -44,13 +44,12 @@ func newFailedTestHandler(t *testing.T, path string) http.Handler {
 // ledger file and has loaded nothing.
 func newUnloadedTestHandler(t *testing.T) http.Handler {
 	t.Helper()
-	return router(t, New(8080, ""))
+	return router(t, New(8080, "", "", ""))
 }
 
 func router(t *testing.T, server *Server) http.Handler {
 	t.Helper()
-	handler, err := server.setupRouter()
-	assert.NoError(t, err)
+	handler := server.setupRouter()
 	return handler
 }
 

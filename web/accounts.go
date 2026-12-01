@@ -21,17 +21,15 @@ type AccountsResponse struct {
 func (s *Server) handleGetAccounts(w http.ResponseWriter, r *http.Request) {
 	ledgerAccounts := s.snapshot().ledger.Accounts()
 
-	// Pre-allocate slice with capacity hint
 	accounts := make([]AccountInfo, 0, len(ledgerAccounts))
 
 	for name, account := range ledgerAccounts {
 		accounts = append(accounts, AccountInfo{
 			Name: name,
-			Type: account.Type, // Type is now a string (account root name)
+			Type: account.Type,
 		})
 	}
 
-	// Sort alphabetically using standard library
 	slices.SortFunc(accounts, func(a, b AccountInfo) int {
 		if a.Name < b.Name {
 			return -1

@@ -43,7 +43,6 @@ func (s *Server) mountAssets(mux *http.ServeMux) {
 		panic(fmt.Sprintf("failed to parse index.html template: %v", err))
 	}
 
-	// Register static assets
 	mux.Handle("/assets/", http.FileServerFS(fsys))
 
 	// Register catch-all route for SPA (serves index.html for all unmatched paths)

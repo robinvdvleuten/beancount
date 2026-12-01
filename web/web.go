@@ -55,11 +55,9 @@ type Server struct {
 	sseMu      sync.Mutex
 }
 
-func New(port int, ledgerFile string) *Server {
-	return NewWithVersion(port, ledgerFile, "", "")
-}
-
-func NewWithVersion(port int, ledgerFile, version, commitSHA string) *Server {
+// New returns a server of the ledger at ledgerFile; version and commitSHA
+// name the build its interface shows.
+func New(port int, ledgerFile, version, commitSHA string) *Server {
 	return &Server{
 		Port:       port,
 		Host:       "127.0.0.1",
@@ -84,7 +82,6 @@ func (s *Server) Start(ctx context.Context) error {
 	timer := collector.Start(fmt.Sprintf("web.start %s:%d", s.Host, s.Port))
 	defer timer.End()
 
-	// Require ledger file
 	if s.inputFile == "" {
 		return fmt.Errorf("ledger file is required")
 	}
@@ -94,26 +91,24 @@ func (s *Server) Start(ctx context.Context) error {
 		return err
 	}
 
-	loadTimer := timer.Child(fmt.Sprintf("web.load_ledger %s", filepath.Base(s.inputFile)))
+	loadTimer := collector.Start(fmt.Sprintf("web.load_ledger %s", filepath.Base(s.inputFile)))
 	if _, _, err := s.reloadLedger(ctx); err != nil {
 		log.Printf("Warning: initial ledger load failed: %v", err)
 	}
 	loadTimer.End()
 
-	// Start file watcher if enabled
+	// The watcher and the requests run on goroutines of their own, which a
+	// collector, timing one goroutine's work, cannot nest: only the start
+	// is timed.
+	ctx = telemetry.WithCollector(ctx, nil)
+
 	if s.WatchEnabled {
 		if err := s.startWatcher(ctx); err != nil {
 			return fmt.Errorf("failed to start file watcher: %w", err)
 		}
 	}
 
-	setupTimer := timer.Child("web.setup_router")
-	mux, err := s.setupRouter()
-	setupTimer.End()
-
-	if err != nil {
-		return fmt.Errorf("failed to setup router: %w", err)
-	}
+	mux := s.setupRouter()
 
 	addr := fmt.Sprintf("%s:%d", s.Host, s.Port)
 	listener, err := net.Listen("tcp", addr)
@@ -148,7 +143,7 @@ func (s *Server) Start(ctx context.Context) error {
 	return fmt.Errorf("failed to serve on %s: %w", addr, err)
 }
 
-func (s *Server) setupRouter() (*http.ServeMux, error) {
+func (s *Server) setupRouter() *http.ServeMux {
 	mux := http.NewServeMux()
 
 	// API routes (both dev and prod)
@@ -162,7 +157,7 @@ func (s *Server) setupRouter() (*http.ServeMux, error) {
 	// Asset routes (prod: serves embedded files with template vars replaced, dev: no-op)
 	s.mountAssets(mux)
 
-	return mux, nil
+	return mux
 }
 
 // requireWritable is middleware that rejects write requests in read-only mode.
@@ -277,7 +272,6 @@ func (s *Server) runWatcher(ctx context.Context, watcher *fsnotify.Watcher) {
 				continue
 			}
 
-			// Reset debounce timer
 			if debounceTimer != nil {
 				debounceTimer.Stop()
 			}
@@ -306,20 +300,16 @@ func (s *Server) handleFileChange(ctx context.Context) {
 
 // handleSSE handles Server-Sent Events connections for real-time updates.
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
-	// Set SSE headers
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 
-	// Create client channel
 	clientChan := make(chan string, 10)
 
-	// Register client
 	s.sseMu.Lock()
 	s.sseClients[clientChan] = struct{}{}
 	s.sseMu.Unlock()
 
-	// Cleanup on disconnect
 	defer func() {
 		s.sseMu.Lock()
 		delete(s.sseClients, clientChan)
@@ -327,18 +317,15 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		close(clientChan)
 	}()
 
-	// Get flusher for streaming
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "Streaming not supported", http.StatusInternalServerError)
 		return
 	}
 
-	// Send initial connection event
 	_, _ = fmt.Fprintf(w, "data: connected\n\n")
 	flusher.Flush()
 
-	// Stream events to client
 	for {
 		select {
 		case <-r.Context().Done():
