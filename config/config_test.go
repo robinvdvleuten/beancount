@@ -2,6 +2,9 @@ package config_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +14,34 @@ import (
 	"github.com/robinvdvleuten/beancount/parser"
 	"github.com/shopspring/decimal"
 )
+
+// fromAST returns the configuration of a tree's options and their errors
+// joined.
+func fromAST(tree *ast.AST) (*config.Config, error) {
+	cfg, errs := config.ParseOptions(tree)
+	return cfg, errors.Join(errs...)
+}
+
+// fromOptions returns the configuration of the options written as
+// directives.
+func fromOptions(t *testing.T, options map[string][]string) (*config.Config, error) {
+	t.Helper()
+	var source strings.Builder
+	for name, values := range options {
+		for _, value := range values {
+			fmt.Fprintf(&source, "option %q %q\n", name, value)
+		}
+	}
+	tree, err := parser.ParseString(context.Background(), source.String())
+	assert.NoError(t, err)
+	cfg, errs := config.ParseOptions(tree)
+	// A renamed option is reported and still applied.
+	errs = slices.DeleteFunc(errs, func(err error) bool {
+		_, renamed := err.(*config.RenamedOptionError)
+		return renamed
+	})
+	return cfg, errors.Join(errs...)
+}
 
 func TestFromASTOptionValidation(t *testing.T) {
 	tests := []struct {
@@ -60,7 +91,7 @@ func TestFromASTOptionValidation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tree := parser.MustParseString(context.Background(), tt.source)
-			cfg, err := config.FromAST(tree)
+			cfg, err := fromAST(tree)
 
 			if tt.wantErr == "" {
 				assert.NoError(t, err)
@@ -77,23 +108,23 @@ func TestFromASTOptionValidation(t *testing.T) {
 func TestOperatingCurrenciesAccumulate(t *testing.T) {
 	tree := parser.MustParseString(context.Background(),
 		"option \"operating_currency\" \"USD\"\noption \"operating_currency\" \"EUR\"\noption \"operating_currency\" \"USD\"")
-	cfg, err := config.FromAST(tree)
+	cfg, err := fromAST(tree)
 	assert.NoError(t, err)
 	// Declaration order, duplicates preserved, matching beancount's
 	// list-typed option semantics.
 	assert.Equal(t, []string{"USD", "EUR", "USD"}, cfg.OperatingCurrencies)
 
-	cfg, err = config.FromAST(parser.MustParseString(context.Background(), `option "title" "No currencies"`))
+	cfg, err = fromAST(parser.MustParseString(context.Background(), `option "title" "No currencies"`))
 	assert.NoError(t, err)
 	assert.Equal(t, 0, len(cfg.OperatingCurrencies))
 }
 
 func TestTitle(t *testing.T) {
-	cfg, err := config.FromAST(parser.MustParseString(context.Background(), ""))
+	cfg, err := fromAST(parser.MustParseString(context.Background(), ""))
 	assert.NoError(t, err)
 	assert.Equal(t, "Beancount", cfg.Title)
 
-	cfg, err = config.FromAST(parser.MustParseString(context.Background(),
+	cfg, err = fromAST(parser.MustParseString(context.Background(),
 		"option \"title\" \"First\"\noption \"title\" \"Joe's Ledger\""))
 	assert.NoError(t, err)
 	assert.Equal(t, "Joe's Ledger", cfg.Title)
@@ -164,21 +195,16 @@ func decimalStrings(m map[string]decimal.Decimal) map[string]string {
 }
 
 func TestAccountUnrealizedGains(t *testing.T) {
-	cfg, errs := config.ParseOptions(parser.MustParseString(context.Background(), ""))
-	assert.Zero(t, errs)
-	assert.Equal(t, "Earnings:Unrealized", cfg.AccountUnrealizedGains)
-
 	tree, err := parser.ParseBytesWithFilename(context.Background(), "ledger.beancount", []byte(`option "account_unrealized_gains" "Gains:2020-Q1"
 option "account_unrealized_gains" "unrealized"
 option "account_unrealized_gains" "It's"
 option "account_unrealized_gains" "中文"
 `))
 	assert.NoError(t, err)
-	cfg, errs = config.ParseOptions(tree)
+	_, errs := config.ParseOptions(tree)
 
 	// Like beancount's options_validate_leaf_account, which quotes the
 	// value with repr().
-	assert.Equal(t, "Gains:2020-Q1", cfg.AccountUnrealizedGains)
 	var got []string
 	for _, err := range errs {
 		got = append(got, err.Error())
@@ -371,14 +397,6 @@ option "booking_method" "XX"
 	errs := config.CheckOption(tree.Options[1])
 	assert.Equal(t, 1, len(errs))
 	assert.Contains(t, errs[0].Error(), "Error for option 'booking_method': 'XX'")
-}
-
-func TestFromOptionsToleranceMultiplier(t *testing.T) {
-	for _, name := range []string{"tolerance_multiplier", "inferred_tolerance_multiplier"} {
-		cfg, err := config.FromOptions(map[string][]string{name: {"0.6"}})
-		assert.NoError(t, err)
-		assert.Equal(t, "0.6", cfg.Tolerance.Multiplier.String())
-	}
 }
 
 func TestInferToleranceFromCost(t *testing.T) {
@@ -597,7 +615,7 @@ func TestFromOptions(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			config, err := config.FromOptions(tt.options)
+			config, err := fromOptions(t, tt.options)
 
 			if tt.wantErr {
 				assert.Error(t, err, "expected error")

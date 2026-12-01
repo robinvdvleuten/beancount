@@ -2,7 +2,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -20,6 +19,30 @@ type AccountNames struct {
 	Equity      string
 	Income      string
 	Expenses    string
+}
+
+// root returns the name of an account type's root, to read or to set.
+func (n *AccountNames) root(accountType ast.AccountType) *string {
+	switch accountType {
+	case ast.AccountTypeAssets:
+		return &n.Assets
+	case ast.AccountTypeLiabilities:
+		return &n.Liabilities
+	case ast.AccountTypeEquity:
+		return &n.Equity
+	case ast.AccountTypeIncome:
+		return &n.Income
+	case ast.AccountTypeExpenses:
+		return &n.Expenses
+	default:
+		panic(fmt.Sprintf("invalid account type: %v", accountType))
+	}
+}
+
+// AccountTypes lists the account types in beancount's order.
+var AccountTypes = [...]ast.AccountType{
+	ast.AccountTypeAssets, ast.AccountTypeLiabilities, ast.AccountTypeEquity,
+	ast.AccountTypeIncome, ast.AccountTypeExpenses,
 }
 
 // Tolerance holds tolerance-inference options.
@@ -65,9 +88,9 @@ type Config struct {
 	// context, which BQL renders amounts with.
 	DisplayPrecision map[string]decimal.Decimal
 
-	// AccountUnrealizedGains is the leaf account unrealized gains post
-	// to, under the income root. Nothing reads it yet.
-	AccountUnrealizedGains string
+	// ConversionCurrency (conversion_currency) is the imaginary currency
+	// the conversion entries of a closed period are priced in, at zero.
+	ConversionCurrency string
 
 	// SummaryAccounts are the leaf accounts, under the equity root, that
 	// summarizing a period posts to (BQL's FROM OPEN ON, CLOSE and
@@ -117,11 +140,10 @@ func (c *Config) equityAccount(leaf string) string {
 // New returns configuration populated with official defaults.
 func New() *Config {
 	return &Config{
-		Tolerance:     NewTolerance(),
-		BookingMethod: "STRICT",
-		Title:         "Beancount",
-		// Like beancount's default for account_unrealized_gains.
-		AccountUnrealizedGains: "Earnings:Unrealized",
+		Tolerance:          NewTolerance(),
+		BookingMethod:      "STRICT",
+		Title:              "Beancount",
+		ConversionCurrency: "NOTHING",
 		SummaryAccounts: SummaryAccounts{
 			PreviousBalances:    "Opening-Balances",
 			PreviousEarnings:    "Earnings:Previous",
@@ -179,53 +201,123 @@ func (c *Config) ApplyOption(option *ast.Option) []error {
 	if message, deprecated := deprecatedOptions[name]; deprecated {
 		errs = append(errs, &DeprecatedOptionError{Option: option, Msg: message})
 	}
-	if err := c.apply(name, option.Value.Value); err != nil {
-		errs = append(errs, &OptionValueError{Option: option, Err: err})
+	if set := options[name]; set != nil {
+		if err := set(c, option.Value.Value); err != nil {
+			errs = append(errs, &OptionValueError{Option: option, Err: err})
+		}
 	}
 	return errs
 }
 
-// FromAST builds the configuration from an AST's options, returning the
-// per-option errors of ParseOptions joined. The configuration is usable
-// even when an error is returned.
-func FromAST(tree *ast.AST) (*Config, error) {
-	cfg, errs := ParseOptions(tree)
-	return cfg, errors.Join(errs...)
+// options are the options official beancount lets a ledger set
+// (transcribed from beancount/parser/options.py), each with how its value
+// is applied: a scalar option takes the latest value, a list option
+// accumulates. One without a setter is accepted and ignored, exactly like
+// official beancount; a renamed one is applied under its current name.
+var options = map[string]func(c *Config, value string) error{
+	"title": func(c *Config, value string) error {
+		c.Title = value
+		return nil
+	},
+	"name_assets":                  rootName(ast.AccountTypeAssets),
+	"name_liabilities":             rootName(ast.AccountTypeLiabilities),
+	"name_equity":                  rootName(ast.AccountTypeEquity),
+	"name_income":                  rootName(ast.AccountTypeIncome),
+	"name_expenses":                rootName(ast.AccountTypeExpenses),
+	"account_previous_balances":    leafAccount(func(c *Config) *string { return &c.SummaryAccounts.PreviousBalances }),
+	"account_previous_earnings":    leafAccount(func(c *Config) *string { return &c.SummaryAccounts.PreviousEarnings }),
+	"account_previous_conversions": leafAccount(func(c *Config) *string { return &c.SummaryAccounts.PreviousConversions }),
+	"account_current_earnings":     leafAccount(func(c *Config) *string { return &c.SummaryAccounts.CurrentEarnings }),
+	"account_current_conversions":  leafAccount(func(c *Config) *string { return &c.SummaryAccounts.CurrentConversions }),
+	// Checked like beancount checks it, and not used: the balance tree
+	// names its unrealized gains account itself (ledger/balance_tree.go).
+	"account_unrealized_gains": leafAccount(func(*Config) *string { return new(string) }),
+	"account_rounding":         nil,
+	"conversion_currency": func(c *Config, value string) error {
+		c.ConversionCurrency = value
+		return nil
+	},
+	"inferred_tolerance_default": func(c *Config, value string) error {
+		currency, tolerance, err := parseCurrencyNumber(value)
+		if err != nil {
+			return err
+		}
+		c.Tolerance.Defaults[currency] = tolerance
+		return nil
+	},
+	"tolerance_multiplier": func(c *Config, value string) error {
+		multiplier, err := parseNumber(value)
+		if err != nil {
+			return err
+		}
+		c.Tolerance.Multiplier = multiplier
+		return nil
+	},
+	"inferred_tolerance_multiplier": nil,
+	"infer_tolerance_from_cost": func(c *Config, value string) error {
+		// Like beancount's boolean options without a converter.
+		lower := strings.ToLower(value)
+		c.Tolerance.InferFromCost = lower == "true" || lower == "on" || value == "1"
+		return nil
+	},
+	"use_precise_interpolation": func(c *Config, value string) error {
+		c.Tolerance.PreciseInterpolation = validateBoolean(value)
+		return nil
+	},
+	"display_precision": func(c *Config, value string) error {
+		currency, example, err := parseCurrencyNumber(value)
+		if err != nil {
+			return err
+		}
+		c.DisplayPrecision[currency] = example
+		return nil
+	},
+	"documents": nil,
+	"operating_currency": func(c *Config, value string) error {
+		c.OperatingCurrencies = append(c.OperatingCurrencies, value)
+		return nil
+	},
+	"render_commas":          nil,
+	"plugin_processing_mode": nil,
+	"long_string_maxlines":   nil,
+	"booking_method": func(c *Config, value string) error {
+		if !IsBookingMethod(value) {
+			// Like beancount, which quotes the KeyError from its Booking enum.
+			return beancountError(pyrepr.String(value))
+		}
+		c.BookingMethod = value
+		return nil
+	},
+	"allow_pipe_separator": func(c *Config, value string) error {
+		c.AllowPipeSeparator = validateBoolean(value)
+		return nil
+	},
+	"allow_deprecated_none_for_tags_and_links": nil,
+	"insert_pythonpath":                        nil,
 }
 
-// knownOptions are the user-settable option names of official beancount
-// (transcribed from beancount/parser/options.py). Options in this set that we
-// do not consume are accepted and ignored, exactly like official beancount.
-var knownOptions = map[string]bool{
-	"title":                                    true,
-	"name_assets":                              true,
-	"name_liabilities":                         true,
-	"name_equity":                              true,
-	"name_income":                              true,
-	"name_expenses":                            true,
-	"account_previous_balances":                true,
-	"account_previous_earnings":                true,
-	"account_previous_conversions":             true,
-	"account_current_earnings":                 true,
-	"account_current_conversions":              true,
-	"account_rounding":                         true,
-	"conversion_currency":                      true,
-	"inferred_tolerance_default":               true,
-	"tolerance_multiplier":                     true,
-	"inferred_tolerance_multiplier":            true,
-	"infer_tolerance_from_cost":                true,
-	"use_precise_interpolation":                true,
-	"display_precision":                        true,
-	"account_unrealized_gains":                 true,
-	"documents":                                true,
-	"operating_currency":                       true,
-	"render_commas":                            true,
-	"plugin_processing_mode":                   true,
-	"long_string_maxlines":                     true,
-	"booking_method":                           true,
-	"allow_pipe_separator":                     true,
-	"allow_deprecated_none_for_tags_and_links": true,
-	"insert_pythonpath":                        true,
+// rootName sets an account type's root name, checked like beancount's
+// options_validate_root_account.
+func rootName(accountType ast.AccountType) func(*Config, string) error {
+	return func(c *Config, value string) error {
+		if !rootComponentRegex.MatchString(value) {
+			return beancountError("Invalid root account name: " + pyrepr.String(value))
+		}
+		*c.AccountNames.root(accountType) = value
+		return nil
+	}
+}
+
+// leafAccount sets a leaf account option, checked like beancount's
+// options_validate_leaf_account.
+func leafAccount(field func(*Config) *string) func(*Config, string) error {
+	return func(c *Config, value string) error {
+		if !isValidLeafAccount(value) {
+			return beancountError("Invalid leaf account name: " + pyrepr.String(value))
+		}
+		*field(c) = value
+		return nil
+	}
 }
 
 // reservedOptions exist in official beancount but are derived outputs (or the
@@ -322,24 +414,10 @@ func (e *InvalidOptionError) GetPosition() ast.Position { return e.Option.Positi
 
 func validateOptionName(option *ast.Option) error {
 	name := option.Name.Value
-	if knownOptions[name] {
+	if _, known := options[name]; known {
 		return nil
 	}
 	return &InvalidOptionError{Option: option, Reserved: reservedOptions[name]}
-}
-
-// FromOptions builds the configuration from option values by name, failing
-// on the first invalid value. A renamed option sets its current name's value.
-func FromOptions(options map[string][]string) (*Config, error) {
-	cfg := New()
-	for name, values := range options {
-		for _, value := range values {
-			if err := cfg.apply(currentName(name), value); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return cfg, nil
 }
 
 // OptionValueError reports an option directive whose value is invalid. Like
@@ -371,63 +449,6 @@ func optionError(option *ast.Option, message string) string {
 	return fmt.Sprintf("%s:%d: %s", pos.Filename, pos.Line, message)
 }
 
-// apply sets one option value, by the option's current name. Scalar
-// options take the latest value, list options accumulate; options this
-// implementation does not use are ignored.
-func (c *Config) apply(name, value string) error {
-	switch name {
-	case "booking_method":
-		if !IsBookingMethod(value) {
-			// Like beancount, which quotes the KeyError from its Booking enum.
-			return beancountError(pyrepr.String(value))
-		}
-		c.BookingMethod = value
-	case "title":
-		c.Title = value
-	case "name_assets", "name_liabilities", "name_equity", "name_income", "name_expenses":
-		// Like beancount's options_validate_root_account.
-		if !rootComponentRegex.MatchString(value) {
-			return beancountError("Invalid root account name: " + pyrepr.String(value))
-		}
-		*c.rootAccountOption(name) = value
-	case "operating_currency":
-		c.OperatingCurrencies = append(c.OperatingCurrencies, value)
-	case "tolerance_multiplier":
-		multiplier, err := parseNumber(value)
-		if err != nil {
-			return err
-		}
-		c.Tolerance.Multiplier = multiplier
-	case "inferred_tolerance_default":
-		currency, tolerance, err := parseCurrencyNumber(value)
-		if err != nil {
-			return err
-		}
-		c.Tolerance.Defaults[currency] = tolerance
-	case "display_precision":
-		currency, example, err := parseCurrencyNumber(value)
-		if err != nil {
-			return err
-		}
-		c.DisplayPrecision[currency] = example
-	case "account_unrealized_gains", "account_previous_balances", "account_previous_earnings",
-		"account_previous_conversions", "account_current_earnings", "account_current_conversions":
-		if !isValidLeafAccount(value) {
-			return beancountError("Invalid leaf account name: " + pyrepr.String(value))
-		}
-		*c.leafAccountOption(name) = value
-	case "infer_tolerance_from_cost":
-		// Like beancount's boolean options without a converter.
-		lower := strings.ToLower(value)
-		c.Tolerance.InferFromCost = lower == "true" || lower == "on" || value == "1"
-	case "use_precise_interpolation":
-		c.Tolerance.PreciseInterpolation = validateBoolean(value)
-	case "allow_pipe_separator":
-		c.AllowPipeSeparator = validateBoolean(value)
-	}
-	return nil
-}
-
 // validateBoolean reads a boolean option like beancount's
 // options_validate_boolean, which takes any value.
 func validateBoolean(value string) bool {
@@ -436,29 +457,6 @@ func validateBoolean(value string) bool {
 		return true
 	}
 	return false
-}
-
-// rootAccountOption returns the field a root account name option sets.
-func (c *Config) rootAccountOption(name string) *string {
-	return map[string]*string{
-		"name_assets":      &c.AccountNames.Assets,
-		"name_liabilities": &c.AccountNames.Liabilities,
-		"name_equity":      &c.AccountNames.Equity,
-		"name_income":      &c.AccountNames.Income,
-		"name_expenses":    &c.AccountNames.Expenses,
-	}[name]
-}
-
-// leafAccountOption returns the field a leaf account option sets.
-func (c *Config) leafAccountOption(name string) *string {
-	return map[string]*string{
-		"account_unrealized_gains":     &c.AccountUnrealizedGains,
-		"account_previous_balances":    &c.SummaryAccounts.PreviousBalances,
-		"account_previous_earnings":    &c.SummaryAccounts.PreviousEarnings,
-		"account_previous_conversions": &c.SummaryAccounts.PreviousConversions,
-		"account_current_earnings":     &c.SummaryAccounts.CurrentEarnings,
-		"account_current_conversions":  &c.SummaryAccounts.CurrentConversions,
-	}[name]
 }
 
 // beancountError is an option error in beancount's own words, which start
@@ -529,45 +527,23 @@ func isValidLeafAccount(value string) bool {
 // root, as beancount's parser checks every account it reads against the
 // names in effect.
 func (c *Config) IsValidAccountName(account ast.Account) bool {
-	root := account.Root()
-	return root == c.AccountNames.Assets || root == c.AccountNames.Liabilities ||
-		root == c.AccountNames.Equity || root == c.AccountNames.Income || root == c.AccountNames.Expenses
+	_, ok := c.GetAccountTypeFromName(account.Root())
+	return ok
 }
 
 // ToAccountTypeName maps a stable account type to its configured root.
 func (c *Config) ToAccountTypeName(accountType ast.AccountType) string {
-	switch accountType {
-	case ast.AccountTypeAssets:
-		return c.AccountNames.Assets
-	case ast.AccountTypeLiabilities:
-		return c.AccountNames.Liabilities
-	case ast.AccountTypeEquity:
-		return c.AccountNames.Equity
-	case ast.AccountTypeIncome:
-		return c.AccountNames.Income
-	case ast.AccountTypeExpenses:
-		return c.AccountNames.Expenses
-	default:
-		panic(fmt.Sprintf("invalid account type: %v", accountType))
-	}
+	return *c.AccountNames.root(accountType)
 }
 
 // GetAccountTypeFromName maps a configured root to its stable account type.
 func (c *Config) GetAccountTypeFromName(name string) (ast.AccountType, bool) {
-	switch name {
-	case c.AccountNames.Assets:
-		return ast.AccountTypeAssets, true
-	case c.AccountNames.Liabilities:
-		return ast.AccountTypeLiabilities, true
-	case c.AccountNames.Equity:
-		return ast.AccountTypeEquity, true
-	case c.AccountNames.Income:
-		return ast.AccountTypeIncome, true
-	case c.AccountNames.Expenses:
-		return ast.AccountTypeExpenses, true
-	default:
-		return 0, false
+	for _, accountType := range AccountTypes {
+		if *c.AccountNames.root(accountType) == name {
+			return accountType, true
+		}
 	}
+	return 0, false
 }
 
 // IsBookingMethod reports whether name is one of beancount's booking method
