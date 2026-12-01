@@ -74,7 +74,7 @@ func encodeTransaction(txn *ast.Transaction) (*pb.Transaction, error) {
 		Narration: txn.Narration.Value,
 		Postings:  make([]*pb.Posting, len(txn.Postings)),
 	}
-	if !txn.Payee.IsEmpty() || txn.Payee.HasRaw() {
+	if txn.Payee.Written() {
 		payee := txn.Payee.Value
 		msg.Payee = &payee
 	}
