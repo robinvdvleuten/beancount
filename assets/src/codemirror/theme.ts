@@ -11,26 +11,13 @@ export const editorTheme = EditorView.theme({
   ".cm-content": {
     caretColor: "var(--color-base-content)",
   },
-  ".cm-cursor, .cm-dropCursor": {
-    borderLeftColor: "var(--color-base-content)",
-  },
-  "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+  ".cm-content ::selection": {
     backgroundColor: "color-mix(in oklab, var(--color-base-content) 8%, transparent)",
-  },
-  ".cm-activeLine": {
-    backgroundColor: "color-mix(in oklab, var(--color-base-content) 3%, transparent)",
-  },
-  ".cm-selectionMatch": {
-    backgroundColor: "color-mix(in oklab, var(--color-base-content) 6%, transparent)",
   },
   ".cm-gutters": {
     backgroundColor: "var(--color-base-100)",
     color: "color-mix(in oklab, var(--color-base-content) 25%, transparent)",
     borderRight: "1px solid color-mix(in oklab, var(--color-base-content) 12%, transparent)",
-  },
-  ".cm-activeLineGutter": {
-    backgroundColor: "color-mix(in oklab, var(--color-base-content) 3%, transparent)",
-    color: "color-mix(in oklab, var(--color-base-content) 50%, transparent)",
   },
   ".cm-tooltip": {
     backgroundColor: "var(--color-base-100)",
@@ -40,10 +27,6 @@ export const editorTheme = EditorView.theme({
   },
   ".cm-tooltip-autocomplete": {
     padding: 0,
-  },
-  ".cm-tooltip-autocomplete ul": {
-    backgroundColor: "var(--color-base-100)",
-    color: "var(--color-base-content)",
   },
   ".cm-tooltip-autocomplete li": {
     padding: "0.35rem 0.75rem",
@@ -55,12 +38,6 @@ export const editorTheme = EditorView.theme({
   },
   ".cm-completionMatchedText": {
     color: "color-mix(in oklab, var(--color-base-content) 60%, transparent)",
-  },
-  ".cm-tooltip-lint": {
-    backgroundColor: "var(--color-base-100)",
-    color: "var(--color-base-content)",
-    border: "1px solid color-mix(in oklab, var(--color-base-content) 12%, transparent)",
-    boxShadow: "0 12px 40px color-mix(in oklab, var(--color-base-content) 10%, transparent)",
   },
   ".cm-diagnostic": {
     borderLeft: "4px solid color-mix(in oklab, var(--color-base-content) 10%, transparent)",
@@ -138,11 +115,7 @@ const highlightStyle = HighlightStyle.define([
     fontStyle: "italic",
   },
   {
-    tag: t.arithmeticOperator,
-    color: "color-mix(in oklab, var(--color-base-content) 35%, transparent)",
-  },
-  {
-    tag: t.operator,
+    tag: [t.arithmeticOperator, t.operator],
     color: "color-mix(in oklab, var(--color-base-content) 35%, transparent)",
   },
   {
@@ -150,19 +123,7 @@ const highlightStyle = HighlightStyle.define([
     color: "color-mix(in oklab, var(--color-base-content) 40%, transparent)",
   },
   {
-    tag: t.brace,
-    color: "color-mix(in oklab, var(--color-base-content) 30%, transparent)",
-  },
-  {
-    tag: t.paren,
-    color: "color-mix(in oklab, var(--color-base-content) 30%, transparent)",
-  },
-  {
-    tag: t.separator,
-    color: "color-mix(in oklab, var(--color-base-content) 30%, transparent)",
-  },
-  {
-    tag: t.punctuation,
+    tag: [t.brace, t.paren, t.separator, t.punctuation],
     color: "color-mix(in oklab, var(--color-base-content) 30%, transparent)",
   },
 ]);

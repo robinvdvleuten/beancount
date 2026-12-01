@@ -1,8 +1,10 @@
 import { type Component, For, Match, Show, Switch, createResource } from "solid-js";
 import { useSearchParams } from "@solidjs/router";
-import { useFileChange } from "../hooks/useFileChange";
+import { latest } from "../lib/api";
 import { fetchBalances } from "../lib/balances";
 import { FinancialReport } from "../components/financial-report";
+import { Page } from "../components/page";
+import { FileChangeToast, Toasts } from "../components/toast";
 
 const BalanceSheet: Component = () => {
   // The as-of date lives in the URL (?asOf=), so reloading or sharing keeps it
@@ -14,15 +16,8 @@ const BalanceSheet: Component = () => {
   );
 
   // The picker offers each operating currency once a report has listed them
-  const operatingCurrencies = () => (data.error ? undefined : data.latest?.operatingCurrencies);
+  const operatingCurrencies = () => latest(data)?.operatingCurrencies;
 
-  // File change detection via SSE - click to reload
-  const fileChange = useFileChange({
-    getLastFingerprint: () => undefined, // No fingerprint tracking needed
-    onReload: () => {
-      void refetch();
-    },
-  });
   const assetSections = () => FinancialReport.getSections(data()?.roots, ["Assets"]);
   const liabilityAndEquitySections = () =>
     FinancialReport.getSections(data()?.roots, ["Liabilities", "Equity"]);
@@ -30,7 +25,7 @@ const BalanceSheet: Component = () => {
 
   return (
     <>
-      <FinancialReport.Root>
+      <Page.Root>
         <FinancialReport.Toolbar>
           <FinancialReport.DateField
             label="As of"
@@ -54,11 +49,11 @@ const BalanceSheet: Component = () => {
         </FinancialReport.Toolbar>
         <Switch>
           <Match when={data.loading}>
-            <FinancialReport.Loading />
+            <Page.Loading />
           </Match>
 
           <Match when={data.error as Error | undefined}>
-            {(error) => <FinancialReport.Error error={error()} />}
+            {(error) => <Page.Error error={error()} />}
           </Match>
 
           <Match when={data()}>
@@ -66,9 +61,7 @@ const BalanceSheet: Component = () => {
               <Show
                 when={hasRows()}
                 fallback={
-                  <FinancialReport.Empty>
-                    No assets, liabilities, or equity accounts found.
-                  </FinancialReport.Empty>
+                  <Page.Empty>No assets, liabilities, or equity accounts found.</Page.Empty>
                 }
               >
                 <FinancialReport.Grid>
@@ -99,20 +92,11 @@ const BalanceSheet: Component = () => {
             )}
           </Match>
         </Switch>
-      </FinancialReport.Root>
+      </Page.Root>
 
-      {/* External file change toast - click to reload */}
-      <Show when={fileChange.pendingReload()}>
-        <div class="toast toast-end">
-          <div
-            ref={fileChange.setToastRef}
-            class="alert hidden cursor-pointer alert-info"
-            onClick={fileChange.handleReloadClick}
-          >
-            <span>File changed — click to reload</span>
-          </div>
-        </div>
-      </Show>
+      <Toasts>
+        <FileChangeToast onReload={() => void refetch()} />
+      </Toasts>
     </>
   );
 };

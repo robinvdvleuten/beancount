@@ -22,5 +22,5 @@
     "noFallthroughCasesInSwitch": true,
     "noUncheckedSideEffectImports": true
   },
-  "include": ["tests/**/*.test.ts", "eslint.config.ts", "playwright.config.ts", "vite.config.ts"]
+  "include": ["tests", "src/types.ts", "playwright.config.ts", "vite.config.ts"]
 }

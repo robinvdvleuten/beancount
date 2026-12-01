@@ -115,18 +115,18 @@ Vite + Solid + TypeScript, styled with Tailwind CSS 4 + DaisyUI, built into `web
 **Composition**: build shared UI as small Radix-style primitives. Routes own data fetching, state branching, and page layout, and compose the primitives so intent stays visible:
 
 ```tsx
-<FinancialReport.Root>
+<Page.Root>
   <FinancialReport.Grid>
     <FinancialReport.Column>
       <FinancialReport.Table section={assets} currencies={currencies} />
     </FinancialReport.Column>
   </FinancialReport.Grid>
-</FinancialReport.Root>
+</Page.Root>
 
 const sections = () => FinancialReport.getSections(data()?.roots, ["Assets"])
 ```
 
-**Ledger errors**: `assets/src/lib/errors.ts` holds one store of the ledger's errors (from `GET /api/source`) for every page: the sidebar's "Errors (N)" and the `/errors` page read it, and it refetches after a save and on each live reload (`hooks/useReloadEvents.ts`, the server's reload events, which `useFileChange` reads too). A link to a line is the editor's `?file=` (the root or one of its includes) and `?line=`.
+**Ledger errors**: `assets/src/lib/errors.ts` holds one store of the ledger's errors (from `GET /api/source`) for every page: the sidebar's "Errors (N)" and the `/errors` page read it, and it is set from a save's response and refetched on each live reload (`hooks/useReloadEvents.ts`, the server's reload events, which `useFileChange` reads too). A link to a line is the editor's `?file=` (the root or one of its includes) and `?line=`.
 
 Playwright e2e tests live in `assets/tests/`.
 

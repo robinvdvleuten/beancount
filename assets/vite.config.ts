@@ -4,6 +4,7 @@ import { type Plugin, defineConfig } from "vite";
 import tailwindcss from "@tailwindcss/vite";
 import solid from "vite-plugin-solid";
 import solidSvg from "vite-plugin-solid-svg";
+import type { Metadata } from "./src/types";
 
 const metadataDevValue = {
   version: "dev",
@@ -11,45 +12,23 @@ const metadataDevValue = {
   readOnly: false,
   watching: false,
   title: "Beancount",
-};
+} satisfies Metadata;
 
-// Plugin to handle globals: replaces Go templates in HTML (dev only) and provides virtual module
-function globalsPlugin(): Plugin {
-  const virtualModuleId = "virtual:globals";
-  const resolvedId = "\0" + virtualModuleId;
-
+// In production the Go server fills in index.html's metadata on each
+// request; the dev server, which serves index.html itself, fills in these.
+function devMetadataPlugin(): Plugin {
   return {
-    name: "globals",
-    resolveId(id) {
-      if (id === virtualModuleId) {
-        return resolvedId;
-      }
-    },
-    load(id) {
-      if (id === resolvedId) {
-        if (process.env.NODE_ENV === "development") {
-          // Dev mode: return actual values
-          return `export const meta = ${JSON.stringify(metadataDevValue)};`;
-        } else {
-          // Production: read from window (set by Go at runtime)
-          return `export const meta = window.__metadata;`;
-        }
-      }
-    },
-    transformIndexHtml(html) {
-      // In dev server, replace Go template variables with actual values
-      if (process.env.NODE_ENV === "development") {
-        return html.replace(/\{\{ \.Metadata \}\}/g, JSON.stringify(metadataDevValue));
-      }
-    },
+    name: "dev-metadata",
+    apply: "serve",
+    transformIndexHtml: (html) => html.replace("{{ .Metadata }}", JSON.stringify(metadataDevValue)),
   };
 }
 
 const outDir = path.resolve(__dirname, "../web/dist");
 
-// Plugin to write back the .gitignore the build empties out of the output
-// directory, which keeps the directory, and nothing in it, in git so the Go
-// embed compiles before a build.
+// Writes back the .gitignore the build empties out of the output directory,
+// which keeps the directory, and nothing in it, in git so the Go embed
+// compiles before a build.
 function keepOutDirPlugin(): Plugin {
   return {
     name: "keep-out-dir",
@@ -61,7 +40,7 @@ function keepOutDirPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [solid(), solidSvg(), tailwindcss(), globalsPlugin(), keepOutDirPlugin()],
+  plugins: [solid(), solidSvg(), tailwindcss(), devMetadataPlugin(), keepOutDirPlugin()],
 
   server: {
     proxy: {
@@ -73,11 +52,5 @@ export default defineConfig({
     outDir,
     // Each build replaces the last, so the binary embeds only its bundles.
     emptyOutDir: true,
-    manifest: true,
-    rollupOptions: {
-      input: {
-        main: path.resolve(__dirname, "index.html"),
-      },
-    },
   },
 });

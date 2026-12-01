@@ -2,18 +2,6 @@ import { type ParentComponent, For } from "solid-js";
 import type { BalanceNode } from "../types";
 import { type Valuation, valuationOptions } from "../lib/balances";
 
-interface FlatRow {
-  name: string;
-  account?: string;
-  depth: number;
-  balance: Record<string, string>;
-  hasChildren: boolean;
-}
-
-interface ErrorProps {
-  error: Error;
-}
-
 interface DateFieldProps {
   label: string;
   value: string | undefined;
@@ -32,21 +20,10 @@ interface TableProps {
   operatingCurrencies?: string[];
 }
 
-const flattenNode = (node: BalanceNode, depth = 0): FlatRow[] => {
-  const row: FlatRow = {
-    name: node.name,
-    account: node.account,
-    depth,
-    balance: node.balance,
-    hasChildren: (node.children?.length ?? 0) > 0,
-  };
-
-  if (!node.children || node.children.length === 0) {
-    return [row];
-  }
-
-  return [row, ...node.children.flatMap((child) => flattenNode(child, depth + 1))];
-};
+const flatten = (node: BalanceNode): BalanceNode[] => [
+  node,
+  ...(node.children ?? []).flatMap(flatten),
+];
 
 const formatAmount = (amount: string | undefined): string => {
   if (!amount) return "--";
@@ -67,11 +44,8 @@ const formatAmount = (amount: string | undefined): string => {
   return `${sign}${groupedInteger}.${fraction}`;
 };
 
-const displayName = (row: FlatRow): string => {
-  if (!row.account) return row.name;
-
-  return row.name.split(":").pop() ?? row.name;
-};
+const displayName = (row: BalanceNode): string =>
+  row.account ? (row.name.split(":").pop() ?? row.name) : row.name;
 
 // Like fava, each operating currency gets a column of its own; without any,
 // the ledger's USD or else its first currency does.
@@ -88,33 +62,13 @@ const otherCurrencies = (currencies: string[], main: string[]): string[] =>
 const formatAmountWithCurrency = (amount: string | undefined, currency: string): string =>
   `${formatAmount(amount)} ${currency}`;
 
-const valueClass = (row: FlatRow): string =>
-  row.hasChildren ? "text-base-content/60" : "text-base-content";
+const valueClass = (row: BalanceNode): string =>
+  row.children?.length ? "text-base-content/60" : "text-base-content";
 
 const getSections = (roots: BalanceNode[] | undefined, sectionNames: string[]): BalanceNode[] =>
   sectionNames
     .map((sectionName) => roots?.find((root) => root.name === sectionName))
     .filter((section): section is BalanceNode => section !== undefined);
-
-const Root: ParentComponent = (props) => (
-  <div class="flex-1 overflow-auto p-4">{props.children}</div>
-);
-
-const Loading = () => (
-  <div class="flex items-center justify-center py-12">
-    <span class="loading loading-lg loading-spinner" />
-  </div>
-);
-
-const Error = (props: ErrorProps) => (
-  <div class="alert alert-error" role="alert">
-    <span>Error: {props.error.message}</span>
-  </div>
-);
-
-const Empty: ParentComponent = (props) => (
-  <div class="py-12 text-center text-base-content/50">{props.children}</div>
-);
 
 const Grid: ParentComponent = (props) => (
   <div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">{props.children}</div>
@@ -198,7 +152,7 @@ const Table = (props: TableProps) => {
           </tr>
         </thead>
         <tbody>
-          <For each={flattenNode(props.section)}>
+          <For each={flatten(props.section)}>
             {(row) => (
               <tr>
                 <td
@@ -233,10 +187,6 @@ const Table = (props: TableProps) => {
 };
 
 export const FinancialReport = {
-  Root,
-  Loading,
-  Error,
-  Empty,
   Grid,
   Column,
   Toolbar,

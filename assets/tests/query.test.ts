@@ -1,8 +1,10 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { test, expect, type Page } from "@playwright/test";
+import { pageErrors, searchParam } from "./helpers";
 
-// The binary and ledger the Playwright web server runs (see playwright.config.ts)
+// The binary the Playwright web server runs, and the ledger it runs on a
+// copy of (see playwright.config.ts)
 const binary = fileURLToPath(new URL("../../beancount", import.meta.url));
 const ledger = fileURLToPath(new URL("../../testdata/example.beancount", import.meta.url));
 
@@ -22,8 +24,7 @@ const output = (page: Page) => page.getByLabel("Query output");
 
 test.describe("Query", () => {
   test("prints what beancount query prints", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(error.message));
+    const errors = pageErrors(page);
     const statement = "select account, sum(position) group by account";
 
     await page.goto("/query");
@@ -53,7 +54,7 @@ test.describe("Query", () => {
     await input.fill("select count(date)");
     await waitForQuery(page, () => input.press("ControlOrMeta+Enter"));
 
-    await expect(page).toHaveURL(/\?q=select(\+|%20)count/);
+    expect(searchParam(page, "q")).toBe("select count(date)");
     expect(await output(page).textContent()).toBe(cli("select count(date)"));
 
     await waitForQuery(page, () => page.reload());

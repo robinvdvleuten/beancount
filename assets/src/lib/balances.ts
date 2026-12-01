@@ -1,4 +1,5 @@
 import type { BalancesResponse } from "../types";
+import { getJSON } from "./api";
 
 export interface Period {
   /** First day of the period, inclusive (YYYY-MM-DD). */
@@ -35,33 +36,25 @@ export const valuationOptions = (operatingCurrencies: string[] = []): ValuationO
 // withValuation appends valuation to path as its ?valuation= parameter,
 // leaving path alone at the default.
 export const withValuation = (path: string, valuation: Valuation): string =>
-  valuation ? `${path}?valuation=${encodeURIComponent(valuation)}` : path;
+  valuation ? `${path}?${new URLSearchParams({ valuation })}` : path;
 
 // fetchBalances fetches the balances of the given account types, or of every
 // type when types is empty, over period (current balances when it is empty),
 // stated under valuation (at cost when it is undefined). With closed, it
 // fetches a balance sheet's Closed balances: Equity adds Current earnings,
 // Current conversions and Unrealized gains, so the sheet sums to zero.
-export const fetchBalances = async (
+export const fetchBalances = (
   types: string[],
   period: Period = {},
   valuation?: Valuation,
   closed = false,
 ): Promise<BalancesResponse> => {
-  const params: string[] = [];
-  if (types.length > 0) params.push(`types=${types.map(encodeURIComponent).join(",")}`);
-  if (period.startDate) params.push(`startDate=${encodeURIComponent(period.startDate)}`);
-  if (period.endDate) params.push(`endDate=${encodeURIComponent(period.endDate)}`);
-  if (valuation) params.push(`valuation=${encodeURIComponent(valuation)}`);
-  if (closed) params.push("closed=true");
+  const params = new URLSearchParams();
+  if (types.length > 0) params.set("types", types.join(","));
+  if (period.startDate) params.set("startDate", period.startDate);
+  if (period.endDate) params.set("endDate", period.endDate);
+  if (valuation) params.set("valuation", valuation);
+  if (closed) params.set("closed", "true");
 
-  const query = params.length > 0 ? `?${params.join("&")}` : "";
-  const response = await fetch(`/api/balances${query}`);
-
-  if (!response.ok) {
-    const message = (await response.text()).trim();
-    throw new Error(`Failed to fetch: ${message || response.statusText}`);
-  }
-
-  return (await response.json()) as BalancesResponse;
+  return getJSON<BalancesResponse>(`/api/balances?${params}`);
 };

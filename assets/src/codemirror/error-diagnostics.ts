@@ -2,54 +2,18 @@ import type { EditorView } from "@codemirror/view";
 import type { Diagnostic } from "@codemirror/lint";
 import type { EditorError } from "../types";
 
-export function errorsToDiagnostics(
-  errors: EditorError[] | null,
+/** The errors in the file at filepath, each marking its whole line. */
+export const errorsToDiagnostics = (
+  errors: EditorError[],
   view: EditorView,
-  filepath: string | null,
-): Diagnostic[] {
-  if (!errors || errors.length === 0) {
-    return [];
-  }
+  filepath: string,
+): Diagnostic[] => {
+  const doc = view.state.doc;
 
-  // Filter to only errors from the current file
-  const fileErrors = filepath ? errors.filter((e) => e.position?.filename === filepath) : errors;
-
-  return fileErrors.map((error) => {
-    const messageParts = error.message.split(": ");
-    const cleanMessage =
-      messageParts.length >= 2 ? messageParts.slice(1).join(": ") : error.message;
-
-    if (!error.position) {
-      return {
-        from: 0,
-        to: 1,
-        severity: "error" as const,
-        message: cleanMessage,
-        source: error.type,
-      };
-    }
-
-    try {
-      const line = view.state.doc.line(error.position.line);
-      // Start error marker at beginning of line for better visibility
-      const from = line.from;
-      const to = line.to;
-
-      return {
-        from,
-        to,
-        severity: "error" as const,
-        message: cleanMessage,
-        source: error.type,
-      };
-    } catch {
-      return {
-        from: 0,
-        to: 1,
-        severity: "error" as const,
-        message: cleanMessage,
-        source: error.type,
-      };
-    }
+  return errors.flatMap(({ type, message, position }) => {
+    if (position?.filename !== filepath) return [];
+    // The document may have lost lines since the server saw it
+    const line = doc.line(Math.max(1, Math.min(position.line, doc.lines)));
+    return [{ from: line.from, to: line.to, severity: "error", message, source: type }];
   });
-}
+};

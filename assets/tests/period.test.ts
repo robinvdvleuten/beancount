@@ -1,22 +1,7 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
+import { accountRow, gotoReport, pageErrors, searchParam } from "./helpers";
 
 // Expected amounts come from bean-query on testdata/example.beancount.
-
-async function gotoReport(page: Page, path: string) {
-  const balancesLoaded = page.waitForResponse(
-    (response) => response.url().includes("/api/balances") && response.ok(),
-  );
-  await page.goto(path);
-  await balancesLoaded;
-}
-
-function accountRow(page: Page, tableName: string, accountName: string) {
-  return page
-    .getByRole("table", { name: tableName })
-    .locator("tbody tr")
-    .filter({ has: page.getByRole("cell", { name: accountName, exact: true }) })
-    .first();
-}
 
 test.describe("Report period", () => {
   test("income statement sums the chosen period", async ({ page }) => {
@@ -48,22 +33,22 @@ test.describe("Report period", () => {
     await gotoReport(page, "/income-statement");
 
     await page.getByLabel("From").fill("2022-01-05");
-    await expect(page).toHaveURL(/from=2022-01-05/);
+    await expect.poll(() => searchParam(page, "from")).toBe("2022-01-05");
     await page.getByLabel("To").fill("2022-01-05");
-    await expect(page).toHaveURL(/from=2022-01-05&to=2022-01-05/);
+    await expect.poll(() => searchParam(page, "to")).toBe("2022-01-05");
+    expect(searchParam(page, "from")).toBe("2022-01-05");
     await expect(accountRow(page, "Expenses", "Expenses")).toContainText("2,565.00");
 
     await page.goBack();
-    await expect(page).toHaveURL(/from=2022-01-05$/);
     await expect(page.getByLabel("To")).toHaveValue("");
+    await expect(page.getByLabel("From")).toHaveValue("2022-01-05");
 
     await page.getByRole("button", { name: "All time" }).click();
     await expect(page).toHaveURL(/\/income-statement$/);
   });
 
   test("an invalid range shows the API's error", async ({ page }) => {
-    const errors: string[] = [];
-    page.on("pageerror", (error) => errors.push(error.message));
+    const errors = pageErrors(page);
 
     await page.goto("/income-statement?from=2022-12-31&to=2022-01-01");
 

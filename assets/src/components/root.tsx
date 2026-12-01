@@ -1,24 +1,11 @@
-import { type ParentComponent, Show, createEffect, createMemo } from "solid-js";
+import { type ParentComponent, For, Show, createEffect, createMemo } from "solid-js";
 import { A, useCurrentMatches, useSearchParams } from "@solidjs/router";
 import { withValuation } from "../lib/balances";
-import { ledgerErrors, refetchLedgerErrors } from "../lib/errors";
+import { ledgerErrorCount, refetchLedgerErrors } from "../lib/errors";
+import { meta } from "../lib/meta";
+import { pages } from "../routes";
 import { useReloadEvents } from "../hooks/useReloadEvents";
 import DocumentCurrencyDollarIcon from "heroicons/24/solid/document-currency-dollar.svg?component-solid";
-import { meta } from "virtual:globals";
-
-interface MenuItemProps {
-  href: string;
-}
-
-const MenuItem: ParentComponent<MenuItemProps> = (props) => {
-  return (
-    <li>
-      <A href={props.href} class="rounded-none" end>
-        {props.children}
-      </A>
-    </li>
-  );
-};
 
 const Root: ParentComponent = (props) => {
   const matches = useCurrentMatches();
@@ -39,8 +26,7 @@ const Root: ParentComponent = (props) => {
 
   // Every page shows whether the ledger has errors, so no report is read
   // from a broken ledger unawares
-  useReloadEvents({ onReload: refetchLedgerErrors });
-  const errorCount = () => ledgerErrors.latest?.errors.length ?? 0;
+  useReloadEvents(refetchLedgerErrors);
 
   return (
     <div class="flex h-screen flex-col">
@@ -62,18 +48,23 @@ const Root: ParentComponent = (props) => {
       <div class="flex flex-1 overflow-hidden">
         <aside class="w-56 border-r border-base-300 bg-base-200">
           <ul class="menu w-full px-0 [--menu-active-bg:var(--color-base-300)] [--menu-active-fg:var(--color-base-content)]">
-            <MenuItem href={reportHref("/income-statement")}>Income Statement</MenuItem>
-            <MenuItem href={reportHref("/balance-sheet")}>Balance Sheet</MenuItem>
-            <MenuItem href={reportHref("/trial-balance")}>Trial Balance</MenuItem>
-            <MenuItem href="/query">Query</MenuItem>
-            <MenuItem href="/editor">Editor</MenuItem>
-            <Show when={errorCount() > 0}>
-              <li>
-                <A href="/errors" class="rounded-none text-error" end>
-                  Errors ({errorCount()})
-                </A>
-              </li>
-            </Show>
+            <For each={pages}>
+              {({ path, info }) => (
+                <Show when={!info.errors || ledgerErrorCount() > 0}>
+                  <li>
+                    <A
+                      href={info.report ? reportHref(path) : path}
+                      class="rounded-none"
+                      classList={{ "text-error": info.errors }}
+                      end
+                    >
+                      {info.title}
+                      {info.errors && ` (${ledgerErrorCount()})`}
+                    </A>
+                  </li>
+                </Show>
+              )}
+            </For>
           </ul>
         </aside>
         <main class="flex flex-1 flex-col overflow-hidden">{props.children}</main>

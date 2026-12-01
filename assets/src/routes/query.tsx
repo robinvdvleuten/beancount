@@ -1,16 +1,15 @@
 import {
   type Component,
   Match,
-  Show,
   Switch,
   createEffect,
   createResource,
   createSignal,
 } from "solid-js";
 import { useSearchParams } from "@solidjs/router";
-import { useFileChange } from "../hooks/useFileChange";
 import { type QueryFormat, runQuery } from "../lib/query";
-import { FinancialReport } from "../components/financial-report";
+import { Page } from "../components/page";
+import { FileChangeToast, Toasts } from "../components/toast";
 
 const Query: Component = () => {
   // The statement and format live in the URL (?q=&format=), so reloading or
@@ -37,17 +36,9 @@ const Query: Component = () => {
     }
   };
 
-  // File change detection via SSE - click to reload
-  const fileChange = useFileChange({
-    getLastFingerprint: () => undefined, // No fingerprint tracking needed
-    onReload: () => {
-      void refetch();
-    },
-  });
-
   return (
     <>
-      <FinancialReport.Root>
+      <Page.Root>
         <form
           class="mb-4 flex flex-col gap-2"
           onSubmit={(event) => {
@@ -90,11 +81,11 @@ const Query: Component = () => {
 
         <Switch>
           <Match when={result.loading}>
-            <FinancialReport.Loading />
+            <Page.Loading />
           </Match>
 
           <Match when={result.error as Error | undefined}>
-            {(error) => <FinancialReport.Error error={error()} />}
+            {(error) => <Page.Error error={error()} />}
           </Match>
 
           {/* An empty result prints nothing as text, like bean-query */}
@@ -111,20 +102,11 @@ const Query: Component = () => {
             </pre>
           </Match>
         </Switch>
-      </FinancialReport.Root>
+      </Page.Root>
 
-      {/* External file change toast - click to reload */}
-      <Show when={fileChange.pendingReload()}>
-        <div class="toast toast-end">
-          <div
-            ref={fileChange.setToastRef}
-            class="alert hidden cursor-pointer alert-info"
-            onClick={fileChange.handleReloadClick}
-          >
-            <span>File changed — click to reload</span>
-          </div>
-        </div>
-      </Show>
+      <Toasts>
+        <FileChangeToast onReload={() => void refetch()} />
+      </Toasts>
     </>
   );
 };

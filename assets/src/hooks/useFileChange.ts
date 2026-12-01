@@ -1,77 +1,25 @@
 import { createSignal } from "solid-js";
-import { enter, leave } from "../lib/transition";
 import { useReloadEvents } from "./useReloadEvents";
 
-interface UseFileChangeOptions {
-  /** Returns the last known fingerprint (from save or load) */
-  getLastFingerprint: () => string | undefined;
-  /** Called when user clicks to reload */
-  onReload: () => void;
-}
-
 /**
- * Hook for detecting external file changes via SSE.
- * Shows a "click to reload" toast when files change externally.
- * Skips notification if fingerprint matches (our own save triggered the event).
+ * Tells when the ledger's files changed outside the page, so it can offer
+ * to reload: pendingReload holds from a reload event that changed says
+ * matters until reload, which calls onReload.
  */
-export function useFileChange(options: UseFileChangeOptions) {
+export function useFileChange(onReload: () => void, changed: () => boolean | Promise<boolean>) {
   const [pendingReload, setPendingReload] = createSignal(false);
-  const [connectionLost, setConnectionLost] = createSignal(false);
-  let toastRef: HTMLDivElement | undefined;
-  let lastSavedFingerprint: string | undefined;
 
-  const showToast = async () => {
-    setPendingReload(true);
-    await Promise.resolve(); // Wait for DOM update
-    await enter(toastRef);
-  };
-
-  const hideToast = async () => {
-    await leave(toastRef);
-    setPendingReload(false);
-  };
-
-  const handleReloadClick = () => {
-    void hideToast();
-    lastSavedFingerprint = undefined;
-    options.onReload();
-  };
-
-  /** Mark that we just saved - next SSE event with matching fingerprint will be ignored */
-  const markSaved = (fingerprint: string) => {
-    lastSavedFingerprint = fingerprint;
-  };
-
-  useReloadEvents({
-    onReload: () => {
-      // Skip if this is our own save (fingerprint will match)
-      const currentFingerprint = options.getLastFingerprint();
-      if (lastSavedFingerprint && lastSavedFingerprint === currentFingerprint) {
-        lastSavedFingerprint = undefined; // Clear after comparison
-        return;
-      }
-
-      // External change - show toast
-      if (!pendingReload()) {
-        void showToast();
-      }
-    },
-    onOpen: () => {
-      setConnectionLost(false);
-    },
-    onError: () => {
-      console.warn("SSE connection lost, will reconnect...");
-      setConnectionLost(true);
-    },
+  useReloadEvents(async () => {
+    if (await changed()) {
+      setPendingReload(true);
+    }
   });
 
   return {
     pendingReload,
-    connectionLost,
-    setToastRef: (el: HTMLDivElement) => {
-      toastRef = el;
+    reload: () => {
+      setPendingReload(false);
+      onReload();
     },
-    handleReloadClick,
-    markSaved,
   };
 }
