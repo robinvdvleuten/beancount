@@ -18,6 +18,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/robinvdvleuten/beancount/ast"
+	"github.com/robinvdvleuten/beancount/internal/pydecimal"
 	"github.com/robinvdvleuten/beancount/ledger"
 	"github.com/robinvdvleuten/beancount/telemetry"
 )
@@ -205,7 +206,7 @@ func (p *printer) appendPostingRows(rows []postingRow, posting *ast.Posting) []p
 		return append(rows, postingRow{account: account, position: unitsText(posting.Amount) + costSpecText(posting.Cost) + price, metadata: posting.Metadata})
 	}
 	for _, position := range booked {
-		text := numberText(position.Units) + " " + posting.Amount.Currency + bookedCostText(position.Cost) + price
+		text := pydecimal.Fixed(position.Units) + " " + posting.Amount.Currency + bookedCostText(position.Cost) + price
 		rows = append(rows, postingRow{account: account, position: text, metadata: posting.Metadata})
 	}
 	return rows
@@ -236,7 +237,7 @@ func priceText(posting *ast.Posting) string {
 		return ""
 	}
 	if number, currency, ok := ledger.PerUnitPrice(posting); ok {
-		return " @ " + amountText(numberText(number), currency)
+		return " @ " + amountText(pydecimal.Fixed(number), currency)
 	}
 	if posting.Price.Value == "" && posting.Price.Currency != "" {
 		return " @  " + posting.Price.Currency
@@ -310,7 +311,7 @@ func bookedCostText(cost *ledger.BookedCost) string {
 	if cost == nil {
 		return ""
 	}
-	parts := []string{amountText(numberText(cost.Number), cost.Currency)}
+	parts := []string{amountText(pydecimal.Fixed(cost.Number), cost.Currency)}
 	if cost.Date != nil {
 		parts = append(parts, cost.Date.String())
 	}
@@ -372,7 +373,7 @@ func (p *printer) balance(b *ast.Balance, buf *strings.Builder) {
 	buf.WriteString(currency)
 	if diff, ok := p.diffs[b]; ok && !diff.IsZero() {
 		buf.WriteString("   ; Diff: ")
-		buf.WriteString(amountText(numberText(diff), currency))
+		buf.WriteString(amountText(pydecimal.Fixed(diff), currency))
 	}
 	buf.WriteByte('\n')
 	writeMetadata(b.Metadata, metadataIndent, buf)
@@ -535,14 +536,7 @@ func parsedNumber(value string) string {
 	if err != nil {
 		return value
 	}
-	return numberText(number)
-}
-
-// numberText spells a number like Python's format(Decimal, "f"), which is
-// how beancount prints numbers without a display context: every digit of
-// its exponent, and no exponent notation.
-func numberText(number decimal.Decimal) string {
-	return number.StringFixed(max(-number.Exponent(), 0))
+	return pydecimal.Fixed(number)
 }
 
 // amountText joins a number and its currency, leaving out a missing

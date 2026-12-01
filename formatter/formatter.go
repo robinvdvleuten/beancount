@@ -7,20 +7,6 @@
 // it does not realign from the text the AST was parsed from, and fails on a
 // tree that was not parsed from that text. The printer package renders
 // directives without a source, as beancount's printer does.
-//
-// Example usage:
-//
-//	// Parse a Beancount file
-//	tree, err := parser.ParseBytes(ctx, source)
-//	if err != nil {
-//	    log.Fatal(err)
-//	}
-//
-//	// Create a formatter with custom currency column
-//	f := formatter.New(formatter.WithCurrencyColumn(60))
-//
-//	// Format to stdout
-//	err = f.Format(ctx, tree, source, os.Stdout)
 package formatter
 
 import (
@@ -47,25 +33,19 @@ const minimumSpacing = 2
 // It measures in code points, as bean-format's len() and str.format do, so
 // a wide character counts as one. Comments and blank lines are
 // copied from the source lines the AST positions them on.
-//
-// Example:
-//
-//	f := formatter.New(formatter.WithCurrencyColumn(60))
-//	var buf bytes.Buffer
-//	err := f.Format(ctx, tree, source, &buf)
 type Formatter struct {
-	// CurrencyColumn is the target column for currency alignment.
-	// If set (non-zero), this overrides PrefixWidth and NumWidth.
-	// If 0, it will be calculated from PrefixWidth + NumWidth, or auto-calculated.
-	CurrencyColumn int
+	// currencyColumn is the target column for currency alignment.
+	// If set (non-zero), this overrides prefixWidth and numWidth.
+	// If 0, it will be calculated from prefixWidth + numWidth, or auto-calculated.
+	currencyColumn int
 
-	// PrefixWidth is the width in characters to render the account name to.
+	// prefixWidth is the width in characters to render the account name to.
 	// If 0, a good value is selected automatically from the contents.
-	PrefixWidth int
+	prefixWidth int
 
-	// NumWidth is the width to render each number.
+	// numWidth is the width to render each number.
 	// If 0, a good value is selected automatically from the contents.
-	NumWidth int
+	numWidth int
 }
 
 // run is one Format call: the Formatter's options and the state derived
@@ -82,7 +62,6 @@ type run struct {
 	// source, ties broken by the widest, as bean-format's.
 	indent int
 
-	// columns is the number layout.
 	columns columns
 
 	// err is the first item found not to own its source line, which fails
@@ -94,24 +73,24 @@ type run struct {
 type Option func(*Formatter)
 
 // WithCurrencyColumn sets a specific column for currency alignment.
-// This overrides PrefixWidth and NumWidth if set.
+// This overrides prefixWidth and numWidth if set.
 func WithCurrencyColumn(col int) Option {
 	return func(f *Formatter) {
-		f.CurrencyColumn = col
+		f.currencyColumn = col
 	}
 }
 
 // WithPrefixWidth sets the width in characters to render account names to.
 func WithPrefixWidth(width int) Option {
 	return func(f *Formatter) {
-		f.PrefixWidth = width
+		f.prefixWidth = width
 	}
 }
 
 // WithNumWidth sets the width to render each number.
 func WithNumWidth(width int) Option {
 	return func(f *Formatter) {
-		f.NumWidth = width
+		f.numWidth = width
 	}
 }
 
@@ -132,7 +111,6 @@ type widthMetrics struct {
 	maxNumWidth    int // Maximum width of numeric values
 }
 
-// calculateWidthMetrics performs a single pass through the AST to calculate all width metrics.
 func (f *run) calculateWidthMetrics(tree *ast.AST) widthMetrics {
 	metrics := widthMetrics{}
 
@@ -173,15 +151,15 @@ type columns struct {
 // resolveColumns computes the layout for tree: the configured currency
 // column, or the configured widths with the content's maxima filling in.
 func (f *run) resolveColumns(tree *ast.AST) columns {
-	if f.CurrencyColumn > 0 {
-		return columns{currency: f.CurrencyColumn}
+	if f.currencyColumn > 0 {
+		return columns{currency: f.currencyColumn}
 	}
 	metrics := f.calculateWidthMetrics(tree)
-	c := columns{prefix: f.PrefixWidth, number: f.NumWidth}
-	if c.prefix == 0 {
+	c := columns{prefix: f.prefixWidth, number: f.numWidth}
+	if c.prefix <= 0 {
 		c.prefix = metrics.maxPrefixWidth
 	}
-	if c.number == 0 {
+	if c.number <= 0 {
 		c.number = metrics.maxNumWidth
 	}
 	return c
@@ -265,37 +243,30 @@ func newRun(f *Formatter, tree *ast.AST, source []byte) *run {
 // own its source line, or a directive without a valid date, is an error
 // naming the item's position, and nothing is written.
 func (f *Formatter) Format(ctx context.Context, tree *ast.AST, sourceContent []byte, w io.Writer) error {
-	// Check for cancellation before starting
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	default:
 	}
 
-	// Extract telemetry collector from context
 	collector := telemetry.FromContext(ctx)
 
 	r := newRun(f, tree, sourceContent)
 
-	// Determine the currency column based on the configuration
 	widthTimer := collector.Start("formatter.width_calculation")
 	r.indent = r.resolveIndent(tree)
 	r.columns = r.resolveColumns(tree)
 	widthTimer.End()
 
-	// Use a string builder to buffer all output, then write once
 	var buf strings.Builder
 
-	// Estimate initial capacity to reduce allocations
 	estimatedSize := (len(tree.Options) + len(tree.Includes) + len(tree.Directives)) * 100
 	buf.Grow(estimatedSize)
 
-	// Collect all items with their positions using the Positioned interface
 	formatTimer := collector.Start("formatter.item_collection")
 	items := r.collectItems(tree)
 	formatTimer.End()
 
-	// Format all items in order
 	directiveTimer := collector.Start("formatter.directive_formatting")
 	for _, item := range items {
 		r.formatItem(item, &buf)
@@ -319,39 +290,14 @@ func (f *Formatter) Format(ctx context.Context, tree *ast.AST, sourceContent []b
 	return err
 }
 
-// collectItems gathers all AST items into a sorted slice by line position.
 func (f *run) collectItems(tree *ast.AST) []astItem {
 	totalItems := len(tree.Options) + len(tree.Includes) + len(tree.Plugins) +
 		len(tree.Pushtags) + len(tree.Poptags) + len(tree.Pushmetas) + len(tree.Popmetas) +
 		len(tree.Directives) + len(tree.Comments) + len(tree.BlankLines)
 	items := make([]astItem, 0, totalItems)
 
-	for _, opt := range tree.Options {
-		items = append(items, astItem{line: opt.Position().Line, undated: opt})
-	}
-
-	for _, inc := range tree.Includes {
-		items = append(items, astItem{line: inc.Position().Line, undated: inc})
-	}
-
-	for _, plugin := range tree.Plugins {
-		items = append(items, astItem{line: plugin.Position().Line, undated: plugin})
-	}
-
-	for _, pushtag := range tree.Pushtags {
-		items = append(items, astItem{line: pushtag.Position().Line, undated: pushtag})
-	}
-
-	for _, poptag := range tree.Poptags {
-		items = append(items, astItem{line: poptag.Position().Line, undated: poptag})
-	}
-
-	for _, pushmeta := range tree.Pushmetas {
-		items = append(items, astItem{line: pushmeta.Position().Line, undated: pushmeta})
-	}
-
-	for _, popmeta := range tree.Popmetas {
-		items = append(items, astItem{line: popmeta.Position().Line, undated: popmeta})
+	for node := range tree.Undated() {
+		items = append(items, astItem{line: node.Position().Line, undated: node})
 	}
 
 	for _, directive := range tree.Directives {
@@ -366,7 +312,6 @@ func (f *run) collectItems(tree *ast.AST) []astItem {
 		items = append(items, astItem{line: blankLine.Position().Line, blankLine: blankLine})
 	}
 
-	// Sort all items by their original position in the file
 	slices.SortFunc(items, func(a, b astItem) int {
 		return cmp.Compare(a.line, b.line)
 	})

@@ -110,25 +110,7 @@ func (s *sourceView) markMetadata(m *ast.Metadata) {
 // markStarts records the lines every node of tree starts. A blank line
 // starts its line whatever its column.
 func (s *sourceView) markStarts(tree *ast.AST) {
-	for _, n := range tree.Options {
-		s.markStart(n.Position())
-	}
-	for _, n := range tree.Includes {
-		s.markStart(n.Position())
-	}
-	for _, n := range tree.Plugins {
-		s.markStart(n.Position())
-	}
-	for _, n := range tree.Pushtags {
-		s.markStart(n.Position())
-	}
-	for _, n := range tree.Poptags {
-		s.markStart(n.Position())
-	}
-	for _, n := range tree.Pushmetas {
-		s.markStart(n.Position())
-	}
-	for _, n := range tree.Popmetas {
+	for n := range tree.Undated() {
 		s.markStart(n.Position())
 	}
 	for _, n := range tree.Comments {

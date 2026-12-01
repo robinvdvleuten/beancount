@@ -11,49 +11,7 @@ import (
 	"github.com/robinvdvleuten/beancount/parser"
 )
 
-func TestNew(t *testing.T) {
-	t.Run("DefaultOptions", func(t *testing.T) {
-		f := New()
-		assert.NotEqual(t, nil, f)
-		assert.Equal(t, 0, f.CurrencyColumn) // 0 = auto-calculate
-	})
-
-	t.Run("WithCurrencyColumn", func(t *testing.T) {
-		f := New(WithCurrencyColumn(60))
-		assert.Equal(t, 60, f.CurrencyColumn)
-	})
-}
-
 func TestFormat(t *testing.T) {
-	t.Run("BasicFormat", func(t *testing.T) {
-		source := `
-2021-01-01 open Assets:Checking
-`
-		ast := parser.MustParseString(context.Background(), source)
-
-		f := New()
-		var buf bytes.Buffer
-		err := f.Format(context.Background(), ast, []byte(source), &buf)
-		assert.NoError(t, err)
-
-		// For now, just verify no error - actual formatting will be implemented in later steps
-		// assert.True(t, buf.Len() > 0, "Should have written output")
-	})
-
-	t.Run("WithCustomCurrencyColumn", func(t *testing.T) {
-		source := `
-2021-01-01 open Assets:Checking
-`
-		ast := parser.MustParseString(context.Background(), source)
-
-		f := New(WithCurrencyColumn(70))
-		var buf bytes.Buffer
-		err := f.Format(context.Background(), ast, []byte(source), &buf)
-		assert.NoError(t, err)
-
-		assert.Equal(t, 70, f.CurrencyColumn)
-	})
-
 	t.Run("AutoCalculateCurrencyColumn", func(t *testing.T) {
 		source := `
 2021-01-01 * "Test"
@@ -67,7 +25,7 @@ func TestFormat(t *testing.T) {
 		assert.NoError(t, err)
 
 		// The layout is computed per run and not stored in the options.
-		assert.Equal(t, 0, f.CurrencyColumn)
+		assert.Equal(t, 0, f.currencyColumn)
 		assert.Contains(t, buf.String(), "    Assets:Checking  100.00 USD")
 	})
 }
@@ -927,7 +885,7 @@ func TestFormatterWidthOptions(t *testing.T) {
 		assert.NoError(t, err)
 
 		// CurrencyColumn should be 70 (not 40 + 12 = 52)
-		assert.Equal(t, 70, f.CurrencyColumn)
+		assert.Equal(t, 70, f.currencyColumn)
 	})
 }
 
