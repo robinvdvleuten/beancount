@@ -5,54 +5,52 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/robinvdvleuten/beancount/ast"
 )
 
-// Lexer scans BQL query text into tokens. Whitespace (including newlines) is
+// lexer scans BQL query text into tokens. Whitespace (including newlines) is
 // insignificant; queries may span multiple lines in the interactive shell.
-type Lexer struct {
+type lexer struct {
 	source []byte
 	pos    int
-	line   int
-	col    int
 }
 
-// NewLexer creates a lexer over the given query source.
-func NewLexer(source []byte) *Lexer {
-	return &Lexer{source: source, line: 1, col: 1}
-}
-
-// Next scans and returns the next token, or an EOF token at end of input.
-func (l *Lexer) Next() Token {
+// next scans and returns the next token, or an EOF token at end of input.
+func (l *lexer) next() token {
 	l.skipWhitespace()
 
-	if l.pos >= len(l.source) {
-		return Token{Type: EOF, Start: l.pos, End: l.pos, Line: l.line, Column: l.col}
+	start := l.pos
+	if start >= len(l.source) {
+		return token{typ: EOF, start: start, end: start}
 	}
-
-	start, line, col := l.pos, l.line, l.col
-	c := l.source[l.pos]
+	c := l.source[start]
 
 	switch {
 	case isLetter(c) || c == '_':
-		return l.scanIdent(start, line, col)
+		return l.scanIdent(start)
 	case isDigit(c):
-		return l.scanNumberOrDate(start, line, col)
-	case c == '.' && l.pos+1 < len(l.source) && isDigit(l.source[l.pos+1]):
+		return l.scanNumberOrDate(start)
+	case c == '.' && start+1 < len(l.source) && isDigit(l.source[start+1]):
 		// A leading dot belongs to the number, as in beanquery's
 		// [0-9]*\.[0-9]+ rule. Numbers carry no sign: - and + are
 		// operators, so 1 -2 is a subtraction.
-		return l.scanNumber(start, line, col)
+		return l.scanNumber(start)
 	case c == '"' || c == '\'':
-		return l.scanString(c, start, line, col)
+		return l.scanString(c, start)
 	case c == '#':
-		return l.scanTable(start, line, col)
+		return l.scanTable(start)
 	}
 
-	l.advance()
-	tok := func(t TokenType) Token {
-		return Token{Type: t, Start: start, End: l.pos, Line: line, Column: col}
+	l.pos++
+	tok := func(t TokenType) token {
+		return token{typ: t, start: start, end: l.pos}
+	}
+	// followedBy consumes c when it is the next byte.
+	followedBy := func(c byte) bool {
+		if l.pos < len(l.source) && l.source[l.pos] == c {
+			l.pos++
+			return true
+		}
+		return false
 	}
 
 	switch c {
@@ -86,30 +84,23 @@ func (l *Lexer) Next() Token {
 	case '%':
 		return tok(PERCENT)
 	case '!':
-		if l.pos < len(l.source) && l.source[l.pos] == '=' {
-			l.advance()
+		if followedBy('=') {
 			return tok(NE)
 		}
-		if l.pos < len(l.source) && l.source[l.pos] == '~' {
-			l.advance()
+		if followedBy('~') {
 			return tok(NOTTILDE)
 		}
-		return tok(ILLEGAL)
 	case '?':
-		if l.pos < len(l.source) && l.source[l.pos] == '~' {
-			l.advance()
+		if followedBy('~') {
 			return tok(QTILDE)
 		}
-		return tok(ILLEGAL)
 	case '<':
-		if l.pos < len(l.source) && l.source[l.pos] == '=' {
-			l.advance()
+		if followedBy('=') {
 			return tok(LTE)
 		}
 		return tok(LT)
 	case '>':
-		if l.pos < len(l.source) && l.source[l.pos] == '=' {
-			l.advance()
+		if followedBy('=') {
 			return tok(GTE)
 		}
 		return tok(GT)
@@ -118,61 +109,80 @@ func (l *Lexer) Next() Token {
 	return tok(ILLEGAL)
 }
 
-// scanIdent scans an identifier or keyword, beanquery's
-// [a-zA-Z_][a-zA-Z0-9_]* rule.
-func (l *Lexer) scanIdent(start, line, col int) Token {
+// scanName advances over the rest of beanquery's [a-zA-Z_][a-zA-Z0-9_]*
+// rule.
+func (l *lexer) scanName() {
 	for l.pos < len(l.source) && (isLetter(l.source[l.pos]) || isDigit(l.source[l.pos]) || l.source[l.pos] == '_') {
-		l.advance()
+		l.pos++
 	}
-	text := string(l.source[start:l.pos])
+}
+
+func (l *lexer) scanIdent(start int) token {
+	l.scanName()
 	typ := IDENT
-	if kw, ok := keywords[strings.ToUpper(text)]; ok {
+	if kw, ok := keywords[strings.ToUpper(string(l.source[start:l.pos]))]; ok {
 		typ = kw
 	}
-	return Token{Type: typ, Start: start, End: l.pos, Line: line, Column: col}
+	return token{typ: typ, start: start, end: l.pos}
 }
 
 // scanTable scans beanquery's #([a-zA-Z_][a-zA-Z0-9_]*)? rule: a # and the
 // name of a Table, if one follows it at once.
-func (l *Lexer) scanTable(start, line, col int) Token {
-	l.advance() // #
+func (l *lexer) scanTable(start int) token {
+	l.pos++ // #
 	if l.pos < len(l.source) && (isLetter(l.source[l.pos]) || l.source[l.pos] == '_') {
-		for l.pos < len(l.source) && (isLetter(l.source[l.pos]) || isDigit(l.source[l.pos]) || l.source[l.pos] == '_') {
-			l.advance()
-		}
+		l.scanName()
 	}
-	return Token{Type: TABLE, Start: start, End: l.pos, Line: line, Column: col}
+	return token{typ: TABLE, start: start, end: l.pos}
 }
 
 // scanNumberOrDate scans an INTEGER, DECIMAL, or DATE token. Date literals
-// are detected by shape (YYYY-MM-DD); the parser checks the date exists.
-func (l *Lexer) scanNumberOrDate(start, line, col int) Token {
-	if start+10 <= len(l.source) &&
-		ast.IsDateLiteralShape(l.source[start:start+10]) &&
-		l.source[start+4] == '-' {
-		for l.pos < start+10 {
-			l.advance()
-		}
-		return Token{Type: DATE, Start: start, End: l.pos, Line: line, Column: col}
+// are detected by shape, beanquery's \d\d\d\d-\d\d-\d\d rule; the parser
+// checks the date exists.
+func (l *lexer) scanNumberOrDate(start int) token {
+	if isDateShape(l.source[start:]) {
+		l.pos = start + dateLen
+		return token{typ: DATE, start: start, end: l.pos}
 	}
-	return l.scanNumber(start, line, col)
+	return l.scanNumber(start)
+}
+
+const dateLen = len("2006-01-02")
+
+// isDateShape reports whether b starts with four digits, a dash, two
+// digits, a dash and two digits.
+func isDateShape(b []byte) bool {
+	if len(b) < dateLen {
+		return false
+	}
+	for i, c := range b[:dateLen] {
+		if i == 4 || i == 7 {
+			if c != '-' {
+				return false
+			}
+		} else if !isDigit(c) {
+			return false
+		}
+	}
+	return true
 }
 
 // scanNumber scans the digits of an INTEGER, or a DECIMAL when a dot
 // follows; either side of the dot may be empty (2. and .5).
-func (l *Lexer) scanNumber(start, line, col int) Token {
-	for l.pos < len(l.source) && isDigit(l.source[l.pos]) {
-		l.advance()
+func (l *lexer) scanNumber(start int) token {
+	digits := func() {
+		for l.pos < len(l.source) && isDigit(l.source[l.pos]) {
+			l.pos++
+		}
 	}
+	digits()
 	typ := INTEGER
 	if l.pos < len(l.source) && l.source[l.pos] == '.' {
 		typ = DECIMAL
-		l.advance()
-		for l.pos < len(l.source) && isDigit(l.source[l.pos]) {
-			l.advance()
-		}
+		l.pos++
+		digits()
 	}
-	return Token{Type: typ, Start: start, End: l.pos, Line: line, Column: col}
+	return token{typ: typ, start: start, end: l.pos}
 }
 
 // scanString scans a quoted string, beanquery's string rule:
@@ -184,33 +194,30 @@ func (l *Lexer) scanNumber(start, line, col int) Token {
 // token keeps the raw text, doubled quotes included, which is the string's
 // value. A doubled quote in a quoted identifier ("a""b") lexes as adjacent
 // strings, which the parser joins (parser.quotedIdent).
-func (l *Lexer) scanString(quote byte, start, line, col int) Token {
-	l.advance() // opening quote
+func (l *lexer) scanString(quote byte, start int) token {
+	l.pos++ // opening quote
 	for l.pos < len(l.source) {
 		if l.source[l.pos] != quote {
-			l.advance()
+			l.pos++
 			continue
 		}
 		if quote == '\'' && l.pos+1 < len(l.source) && l.source[l.pos+1] == '\'' {
-			l.advance()
-			l.advance()
+			l.pos += 2
 			continue
 		}
-		l.advance() // closing quote
-		return Token{Type: STRING, Start: start, End: l.pos, Line: line, Column: col}
+		l.pos++ // closing quote
+		return token{typ: STRING, start: start, end: l.pos}
 	}
 	// Unterminated string; report the whole remainder as illegal.
-	return Token{Type: ILLEGAL, Start: start, End: l.pos, Line: line, Column: col}
+	return token{typ: ILLEGAL, start: start, end: l.pos}
 }
 
 // skipWhitespace skips white space, what beanquery's \s matches (IsSpace),
 // an end-of-line comment and a block comment, in any order.
-func (l *Lexer) skipWhitespace() {
+func (l *lexer) skipWhitespace() {
 	for l.pos < len(l.source) {
 		if end := l.blockCommentEnd(); end > 0 {
-			for l.pos < end {
-				l.advance()
-			}
+			l.pos = end
 			continue
 		}
 		if l.source[l.pos] == ';' {
@@ -218,7 +225,7 @@ func (l *Lexer) skipWhitespace() {
 				return
 			}
 			for l.pos < len(l.source) && l.source[l.pos] != '\n' {
-				l.advance()
+				l.pos++
 			}
 			continue
 		}
@@ -226,9 +233,7 @@ func (l *Lexer) skipWhitespace() {
 		if !IsSpace(r) {
 			return
 		}
-		for range size {
-			l.advance()
-		}
+		l.pos += size
 	}
 }
 
@@ -244,7 +249,7 @@ func IsSpace(r rune) bool {
 // pattern, /\*([^*]|[\r\n]|(\*+([^*\/]|[\r\n])))*\*+/, ends a comment at
 // the first */ after its /*, across lines; an unterminated /* is no
 // comment, so its / is a token and the parser reports the syntax error.
-func (l *Lexer) blockCommentEnd() int {
+func (l *lexer) blockCommentEnd() int {
 	if !bytes.HasPrefix(l.source[l.pos:], []byte("/*")) {
 		return 0
 	}
@@ -259,19 +264,9 @@ func (l *Lexer) blockCommentEnd() int {
 // beanquery's end-of-line comment, ;[^\n]*?$ without re.MULTILINE: one that
 // runs to the end of the text, or to a newline that ends it. Any other ;
 // is a token, which may end the statement.
-func (l *Lexer) atComment() bool {
+func (l *lexer) atComment() bool {
 	newline := bytes.IndexByte(l.source[l.pos:], '\n')
 	return newline < 0 || l.pos+newline == len(l.source)-1
-}
-
-func (l *Lexer) advance() {
-	if l.source[l.pos] == '\n' {
-		l.line++
-		l.col = 1
-	} else {
-		l.col++
-	}
-	l.pos++
 }
 
 func isLetter(c byte) bool {

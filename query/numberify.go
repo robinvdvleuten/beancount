@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/robinvdvleuten/beancount/internal/pydecimal"
 	"github.com/robinvdvleuten/beancount/ledger"
 	"github.com/shopspring/decimal"
 )
@@ -129,13 +128,8 @@ var numberifiers = map[dtype]numberifier{
 			return currencies
 		},
 		number: func(v any, currency string, display *ledger.DisplayContext) any {
-			total := decimal.Decimal{}
-			for _, p := range v.(*inventoryValue).Positions() {
-				if p.Units.Currency == currency {
-					total = pydecimal.Add(total, p.Units.Number)
-				}
-			}
-			if total = display.Quantize(total, currency); total.IsZero() {
+			total := display.Quantize(v.(*inventoryValue).unitsOf(currency), currency)
+			if total.IsZero() {
 				return nil
 			}
 			return total

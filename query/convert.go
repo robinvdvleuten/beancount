@@ -5,8 +5,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
-	"github.com/robinvdvleuten/beancount/internal/pyrepr"
+	"github.com/robinvdvleuten/beancount/ast"
 	"github.com/robinvdvleuten/beancount/query/bql"
 	"github.com/shopspring/decimal"
 )
@@ -63,6 +64,97 @@ func castBool(v any) any {
 		fail("Use explicit is_empty() method instead.")
 	}
 	return truthy(v)
+}
+
+// casts are the types beanquery casts an untyped (object) operand to, with
+// the cast function it applies (types.MAP); each is NULL-strict.
+var casts = map[dtype]func(v any) any{
+	tBool:    func(v any) any { return truthy(v) },
+	tDate:    castDate,
+	tDecimal: castDecimal,
+	tString:  func(v any) any { return strValue(v) },
+}
+
+// castDecimal is beanquery's decimal(): a number or a numeric string as a
+// decimal, a boolean as 1 or 0, anything else NULL.
+func castDecimal(v any) any {
+	switch val := v.(type) {
+	case bool:
+		// Python's Decimal(False) is 0, not shopspring's Zero (0E+1).
+		if val {
+			return decimal.NewFromInt(1)
+		}
+		return decimal.New(0, 0)
+	case string:
+		if d, ok := parsePyDecimal(val); ok {
+			return d
+		}
+		return nil
+	}
+	if d, ok := asDecimal(v); ok {
+		return d
+	}
+	return nil
+}
+
+// pyDecimalPattern is the finite numbers Python's Decimal() reads, once
+// parsePyDecimal has normalized the string.
+var pyDecimalPattern = regexp.MustCompile(`^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$`)
+
+// parsePyDecimal reads s as Python's Decimal(s) does: white space around
+// it, underscores anywhere in it and digits of any script. Python's NaN
+// and Infinity have no decimal here, so they read as no number
+// (KNOWN_GAPS.md).
+func parsePyDecimal(s string) (decimal.Decimal, bool) {
+	s = asciiDigits(strings.ReplaceAll(strings.TrimFunc(s, bql.IsSpace), "_", ""))
+	if !pyDecimalPattern.MatchString(s) {
+		return decimal.Decimal{}, false
+	}
+	d, err := decimal.NewFromString(s)
+	return d, err == nil
+}
+
+// asciiDigits replaces every decimal digit of another script with its
+// ASCII digit, as Python's int() and Decimal() read them.
+func asciiDigits(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r > unicode.MaxASCII && unicode.IsDigit(r) {
+			if digit, ok := digitValue(r); ok {
+				return '0' + digit
+			}
+		}
+		return r
+	}, s)
+}
+
+// digitValue is the value of a Unicode decimal digit: each range of
+// unicode.Nd holds whole runs of ten digits, from zero to nine.
+func digitValue(r rune) (rune, bool) {
+	for _, rng := range unicode.Nd.R16 {
+		if lo, hi := rune(rng.Lo), rune(rng.Hi); r >= lo && r <= hi {
+			return (r - lo) % 10, true
+		}
+	}
+	for _, rng := range unicode.Nd.R32 {
+		if lo, hi := rune(rng.Lo), rune(rng.Hi); r >= lo && r <= hi {
+			return (r - lo) % 10, true
+		}
+	}
+	return 0, false
+}
+
+// castDate is beanquery's date(): a date, or a string strptime reads with
+// '%Y-%m-%d' as one (2023-2-1 too), anything else NULL.
+func castDate(v any) any {
+	switch val := v.(type) {
+	case *ast.Date:
+		return val
+	case string:
+		if date, err := readDate(val, "%Y-%m-%d"); err == nil {
+			return date
+		}
+	}
+	return nil
 }
 
 // roundDecimal is Python's round(d, digits) of a decimal: d rounded half to
@@ -143,16 +235,7 @@ func splitComponent(s, delim string, index int64) string {
 // elements sorted, and an amount, a position or an inventory as str()
 // prints it.
 func reprValue(v any) string {
-	switch val := v.(type) {
-	case setValue:
-		if len(val) == 0 {
-			return "frozenset()"
-		}
-		quoted := make([]string, 0, len(val))
-		for _, elem := range val.Sorted() {
-			quoted = append(quoted, pyrepr.String(elem))
-		}
-		return "frozenset({" + strings.Join(quoted, ", ") + "})"
+	switch v.(type) {
 	case *amountValue, *positionValue, *inventoryValue:
 		return objectString(v)
 	}

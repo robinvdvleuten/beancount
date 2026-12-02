@@ -4,7 +4,9 @@ import (
 	"strings"
 
 	"github.com/robinvdvleuten/beancount/ast"
+	"github.com/robinvdvleuten/beancount/internal/pydecimal"
 	"github.com/robinvdvleuten/beancount/internal/pyrepr"
+	"github.com/shopspring/decimal"
 )
 
 // dictValue is a Python dict of metadata, the value of beanquery's meta
@@ -89,6 +91,37 @@ func newMetaDict(pos ast.Position, metadata []*ast.Metadata) *dictValue {
 	return d
 }
 
+// metaValue is a metadata value as beancount holds it: NULL for a key
+// without one, or for a number that does not read.
+func metaValue(v *ast.MetadataValue) any {
+	if v == nil {
+		return nil
+	}
+	switch {
+	case v.StringValue != nil:
+		return v.StringValue.String()
+	case v.Date != nil:
+		return v.Date
+	case v.Account != nil:
+		return string(*v.Account)
+	case v.Currency != nil:
+		return *v.Currency
+	case v.Tag != nil:
+		return string(*v.Tag)
+	case v.Link != nil:
+		return string(*v.Link)
+	case v.Number != nil:
+		if number, err := decimal.NewFromString(*v.Number); err == nil {
+			return number
+		}
+	case v.Amount != nil:
+		return directiveAmount(v.Amount)
+	case v.Boolean != nil:
+		return *v.Boolean
+	}
+	return nil
+}
+
 // entryMeta is a directive's meta, the entries table's meta column and a
 // Transaction's meta attribute. beancount also records the tolerances it
 // inferred for a transaction (__tolerances__), which ours leaves out
@@ -132,18 +165,27 @@ func accountSet(entry ast.Directive) setValue {
 	return set
 }
 
+// transactionFields are the fields of beancount's Transaction that
+// beanquery's Transaction structure and transactions table have, besides
+// meta: its fields but postings, and accounts. Each is the column of
+// directiveColumns of that name.
+var transactionFields = []string{"date", "flag", "payee", "narration", "tags", "links", "accounts"}
+
 // transactionAttributes are the attributes of beanquery's Transaction
-// structure: the Transaction's fields but postings, and accounts.
-var transactionAttributes = map[string]attributeDef{
-	"meta":      {tMetadata, func(v any) any { return entryMeta(v.(*transactionValue).txn) }},
-	"date":      {tDate, func(v any) any { return v.(*transactionValue).txn.Date() }},
-	"flag":      {tString, func(v any) any { return v.(*transactionValue).txn.Flag }},
-	"payee":     {tString, func(v any) any { return payeeValue(v.(*transactionValue).txn) }},
-	"narration": {tString, func(v any) any { return v.(*transactionValue).txn.Narration.String() }},
-	"tags":      {tSet, func(v any) any { return tagSet(v.(*transactionValue).txn) }},
-	"links":     {tSet, func(v any) any { return linkSet(v.(*transactionValue).txn) }},
-	"accounts":  {tAccountSet, func(v any) any { return accountSet(v.(*transactionValue).txn) }},
-}
+// structure.
+var transactionAttributes = func() map[string]attributeDef {
+	attributes := map[string]attributeDef{
+		"meta": {tMetadata, func(v any) any { return entryMeta(v.(*transactionValue).txn) }},
+	}
+	for _, name := range transactionFields {
+		column := directiveColumns[name]
+		attributes[name] = attributeDef{column.typ, func(v any) any {
+			txn := v.(*transactionValue)
+			return column.eval(&evalRow{Ctx: txn.ctx, Entry: txn.txn})
+		}}
+	}
+	return attributes
+}()
 
 // String renders the transaction like Python's repr() of beancount's
 // Transaction, its booked postings included, one per lot a reduction
@@ -211,5 +253,5 @@ func writePostingRepr(b *strings.Builder, posting *ast.Posting, position *positi
 // in fixed notation, as the default display formatter spells it, then its
 // currency.
 func amountRepr(a *amountValue) string {
-	return decimalLiteral(a.Number) + " " + a.Currency
+	return pydecimal.Fixed(a.Number) + " " + a.Currency
 }

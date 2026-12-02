@@ -25,7 +25,12 @@ const (
 	FormatCSV Format = "csv"
 )
 
-// renderers maps each Format to its renderer.
+// Valid reports whether f is a format Run renders.
+func (f Format) Valid() bool {
+	_, ok := renderers[f]
+	return ok
+}
+
 var renderers = map[Format]func(result *table, w io.Writer) error{
 	FormatText: renderText,
 	FormatCSV:  renderCSV,
@@ -53,7 +58,7 @@ type statement interface {
 // another error only for an unknown format, a qctx without an AST, a
 // cancelled ctx, or a failed write.
 func Run(ctx context.Context, qctx *Context, text string, format Format, numberify bool, w io.Writer) error {
-	if _, ok := renderers[format]; !ok {
+	if !format.Valid() {
 		return fmt.Errorf("unknown output format %q", format)
 	}
 	if qctx.Ledger == nil {
@@ -86,7 +91,7 @@ func Run(ctx context.Context, qctx *Context, text string, format Format, numberi
 		}
 		// beanquery words every parse error alike and marks where its
 		// parser failed with a single caret.
-		offset := min(parseErr.Pos.Offset, len(text))
+		offset := min(parseErr.Offset, len(text))
 		return &Error{message: "syntax error", text: text, hasNode: true, start: offset, end: offset}
 	}
 	return compileAndRun(ctx, qctx, parsed, text, output{w: w, format: format, numberify: numberify})

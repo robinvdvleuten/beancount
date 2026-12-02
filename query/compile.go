@@ -9,7 +9,6 @@ import (
 
 	"github.com/robinvdvleuten/beancount/internal/pyrepr"
 	"github.com/robinvdvleuten/beancount/query/bql"
-	"github.com/shopspring/decimal"
 )
 
 // compileErrorf reports an error beanquery raises at node, whose source
@@ -106,7 +105,6 @@ func (c *compiler) compileSelect(sel *bql.Select) (*compiledSelect, error) {
 
 	c.env = table
 
-	// Targets: expand the wildcard or compile the explicit list.
 	targets := sel.Targets
 	if sel.Wildcard {
 		targets = make([]bql.Target, len(table.wildcard))
@@ -483,7 +481,6 @@ func (c *compiler) columnsAndAggregates(e bql.Expr) (columns int, aggs []*bql.Ca
 	return columns, aggs
 }
 
-// isAggregate reports whether e contains an aggregate call.
 func (c *compiler) isAggregate(e bql.Expr) bool {
 	_, aggs := c.columnsAndAggregates(e)
 	return len(aggs) > 0
@@ -518,7 +515,6 @@ func checkGroupCoverage(sel *bql.Select, compiled *compiledSelect) error {
 	return nil
 }
 
-// compileExpr compiles a BQL expression against the current environment.
 func (c *compiler) compileExpr(e bql.Expr) (cexpr, error) {
 	switch node := e.(type) {
 	case *bql.Str:
@@ -616,14 +612,12 @@ func (c *compiler) compileCall(node *bql.Call) (cexpr, error) {
 			return agg, nil
 		}
 	}
-	if special, ok := specialFunctions[name]; ok {
-		return special(node, args)
-	}
 	if def := functions[name]; def != nil {
-		if overload, sig := def.matchOverload(argTypes); overload != nil {
-			if rewrite := columnRewrites[name]; rewrite != nil {
-				return rewrite(c, node, args)
-			}
+		overload, sig := def.matchOverload(argTypes)
+		switch {
+		case def.rewrite != nil && (overload != nil || len(def.overloads) == 0):
+			return def.rewrite(c, node, args)
+		case overload != nil:
 			for i, base := range sig {
 				args[i] = asBase(args[i], base)
 			}
@@ -644,46 +638,48 @@ func (c *compiler) column(node bql.Node, name string) (cexpr, error) {
 	return &cColumn{def: def}, nil
 }
 
-// columnRewrites are the functions beanquery rewrites into expressions
-// over the current Table's columns once their arguments match, so that
-// they fail on a Table without those columns: meta(k) is meta[k],
+// The rewrites of the functions beanquery compiles into expressions over
+// the current Table's columns once their arguments match (funcDef.rewrite),
+// so that they fail on a Table without those columns: meta(k) is meta[k],
 // entry_meta(k) entry.meta[k], any_meta(k) meta[k] with entry.meta[k] as
 // its default, and has_account(re) '(?i)' + re ?~ any(accounts). Like
 // beanquery's, a missing column is blamed on the call, but has_account's,
 // which beanquery raises without a node.
-var columnRewrites = map[string]func(c *compiler, node *bql.Call, args []cexpr) (cexpr, error){
-	"meta": func(c *compiler, node *bql.Call, args []cexpr) (cexpr, error) {
-		meta, err := c.column(node, "meta")
-		if err != nil {
-			return nil, err
-		}
-		return &cGetItem{dict: meta, key: args[0]}, nil
-	},
-	"entry_meta": func(c *compiler, node *bql.Call, args []cexpr) (cexpr, error) {
-		entryMeta, err := c.entryMeta(node)
-		if err != nil {
-			return nil, err
-		}
-		return &cGetItem{dict: entryMeta, key: args[0]}, nil
-	},
-	"any_meta": func(c *compiler, node *bql.Call, args []cexpr) (cexpr, error) {
-		meta, err := c.column(node, "meta")
-		if err != nil {
-			return nil, err
-		}
-		entryMeta, err := c.entryMeta(node)
-		if err != nil {
-			return nil, err
-		}
-		return &cGetItem{dict: meta, key: args[0], fallback: &cGetItem{dict: entryMeta, key: args[0]}}, nil
-	},
-	"has_account": func(c *compiler, _ *bql.Call, args []cexpr) (cexpr, error) {
-		accounts, err := c.column(&bql.Ident{}, "accounts")
-		if err != nil {
-			return nil, err
-		}
-		return &cHasAccount{pattern: args[0], accounts: accounts}, nil
-	},
+
+func rewriteMeta(c *compiler, node *bql.Call, args []cexpr) (cexpr, error) {
+	meta, err := c.column(node, "meta")
+	if err != nil {
+		return nil, err
+	}
+	return &cGetItem{dict: meta, key: args[0]}, nil
+}
+
+func rewriteEntryMeta(c *compiler, node *bql.Call, args []cexpr) (cexpr, error) {
+	entryMeta, err := c.entryMeta(node)
+	if err != nil {
+		return nil, err
+	}
+	return &cGetItem{dict: entryMeta, key: args[0]}, nil
+}
+
+func rewriteAnyMeta(c *compiler, node *bql.Call, args []cexpr) (cexpr, error) {
+	meta, err := c.column(node, "meta")
+	if err != nil {
+		return nil, err
+	}
+	entryMeta, err := c.entryMeta(node)
+	if err != nil {
+		return nil, err
+	}
+	return &cGetItem{dict: meta, key: args[0], fallback: &cGetItem{dict: entryMeta, key: args[0]}}, nil
+}
+
+func rewriteHasAccount(c *compiler, _ *bql.Call, args []cexpr) (cexpr, error) {
+	accounts, err := c.column(&bql.Ident{}, "accounts")
+	if err != nil {
+		return nil, err
+	}
+	return &cHasAccount{pattern: args[0], accounts: accounts}, nil
 }
 
 // entryMeta compiles entry.meta, which an error blames on node.
@@ -695,15 +691,10 @@ func (c *compiler) entryMeta(node bql.Node) (cexpr, error) {
 	return &cAttribute{x: entry, attr: transactionAttributes["meta"]}, nil
 }
 
-// specialFunctions are the functions beanquery compiles itself rather than
-// looking up by argument types.
-var specialFunctions = map[string]func(node *bql.Call, args []cexpr) (cexpr, error){
-	"coalesce": compileCoalesce,
-}
-
 // compileCoalesce compiles coalesce(), the first non-NULL argument, which
-// beanquery requires to have arguments of one type (NULL included).
-func compileCoalesce(node *bql.Call, args []cexpr) (cexpr, error) {
+// beanquery compiles itself rather than looking up by argument types, and
+// requires to have arguments of one type (NULL included).
+func compileCoalesce(_ *compiler, node *bql.Call, args []cexpr) (cexpr, error) {
 	if len(args) == 0 {
 		// beanquery fails with a Python IndexError (KNOWN_GAPS.md).
 		return nil, compileErrorf(node, `no function matches "coalesce()" name and argument types`)
@@ -758,7 +749,7 @@ func (c *compiler) compileUnary(node *bql.Unary) (cexpr, error) {
 	}
 	sig, base := def.match(x.typ())
 	if sig == nil {
-		return nil, compileErrorf(node, `operator "%s(%s)" not supported`, def.name, operandTypeName(x.typ()))
+		return nil, compileErrorf(node, `operator "%s(%s)" not supported`, strings.ToLower(def.pyClass), operandTypeName(x.typ()))
 	}
 	return &cUnary{sig: sig, x: asBase(x, base)}, nil
 }
@@ -796,7 +787,7 @@ func (c *compiler) compileBinary(node *bql.Binary) (cexpr, error) {
 				continue
 			}
 		}
-		return nil, compileErrorf(node, `operator "%s(%s, %s)" not supported`, def.name, operandTypeName(l.typ()), operandTypeName(r.typ()))
+		return nil, compileErrorf(node, `operator "%s(%s, %s)" not supported`, strings.ToLower(pyOpClasses[node.Op]), operandTypeName(l.typ()), operandTypeName(r.typ()))
 	}
 }
 
@@ -841,34 +832,6 @@ func operandTypeName(t dtype) string {
 		return "NULL"
 	}
 	return strings.ToLower(t.String())
-}
-
-// decimalLiteral renders a decimal constant with the digits it was written
-// with, like Python's str(Decimal): 2500.00 stays "2500.00".
-func decimalLiteral(d decimal.Decimal) string {
-	return d.StringFixed(max(-d.Exponent(), 0))
-}
-
-// pyOpClasses names beanquery's parser node class for each operator.
-var pyOpClasses = map[bql.TokenType]string{
-	bql.AND:      "And",
-	bql.OR:       "Or",
-	bql.EQ:       "Equal",
-	bql.NE:       "NotEqual",
-	bql.GT:       "Greater",
-	bql.GTE:      "GreaterEq",
-	bql.LT:       "Less",
-	bql.LTE:      "LessEq",
-	bql.TILDE:    "Match",
-	bql.NOTTILDE: "NotMatch",
-	bql.QTILDE:   "Matches",
-	bql.IN:       "In",
-	bql.NOTIN:    "NotIn",
-	bql.PERCENT:  "Mod",
-	bql.ASTERISK: "Mul",
-	bql.SLASH:    "Div",
-	bql.PLUS:     "Add",
-	bql.MINUS:    "Sub",
 }
 
 // pyExprRepr renders a clause item like Python's repr() of beanquery's
@@ -1042,7 +1005,6 @@ func (c *cAgg) eval(row *evalRow) any {
 	return nil
 }
 
-// cUnary is a typed unary operation.
 type cUnary struct {
 	sig *unarySignature
 	x   cexpr
@@ -1058,7 +1020,6 @@ func (c *cUnary) eval(row *evalRow) any {
 	return c.sig.eval(v)
 }
 
-// cIsNull is X IS NULL, or X IS NOT NULL.
 type cIsNull struct {
 	x   cexpr
 	not bool

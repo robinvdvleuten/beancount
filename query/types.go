@@ -125,6 +125,11 @@ type positionValue struct {
 	Cost  *costValue
 }
 
+// withNumber is the position with number for its units' number.
+func (p *positionValue) withNumber(number decimal.Decimal) *positionValue {
+	return &positionValue{Units: amountValue{Number: number, Currency: p.Units.Currency}, Cost: p.Cost}
+}
+
 // costKey returns a stable identity for grouping positions by (currency, cost).
 func (p *positionValue) costKey() string {
 	if p.Cost == nil {
@@ -143,7 +148,6 @@ type inventoryValue struct {
 	index     map[string]int // costKey -> index into positions
 }
 
-// newInventory creates an empty inventory.
 func newInventory() *inventoryValue {
 	return &inventoryValue{index: make(map[string]int)}
 }
@@ -182,7 +186,6 @@ func (inv *inventoryValue) remove(i int) {
 	}
 }
 
-// AddInventory merges another inventory into this one.
 func (inv *inventoryValue) AddInventory(other *inventoryValue) {
 	for _, p := range other.positions {
 		inv.AddPosition(p)
@@ -209,7 +212,6 @@ func (inv *inventoryValue) sortedPositions() []*positionValue {
 	return positions
 }
 
-// Copy returns a deep copy of the inventory.
 func (inv *inventoryValue) Copy() *inventoryValue {
 	copied := newInventory()
 	for _, p := range inv.positions {
@@ -222,19 +224,26 @@ func (inv *inventoryValue) Copy() *inventoryValue {
 func (inv *inventoryValue) Neg() *inventoryValue {
 	negated := newInventory()
 	for _, p := range inv.positions {
-		negated.AddPosition(&positionValue{
-			Units: amountValue{Number: p.Units.Number.Neg(), Currency: p.Units.Currency},
-			Cost:  p.Cost,
-		})
+		negated.AddPosition(p.withNumber(p.Units.Number.Neg()))
 	}
 	return negated
+}
+
+// unitsOf sums the units the inventory holds of currency, at any cost.
+func (inv *inventoryValue) unitsOf(currency string) decimal.Decimal {
+	total := decimal.Decimal{}
+	for _, p := range inv.positions {
+		if p.Units.Currency == currency {
+			total = pydecimal.Add(total, p.Units.Number)
+		}
+	}
+	return total
 }
 
 // setValue is an unordered collection of strings, used for tags, links, and
 // other-accounts values.
 type setValue map[string]struct{}
 
-// Contains reports whether the set contains the given element.
 func (s setValue) Contains(elem string) bool {
 	_, ok := s[elem]
 	return ok
@@ -296,16 +305,34 @@ func stringElements(v any) ([]string, bool) {
 	return nil, false
 }
 
+// pyBool is Python's str() and repr() of a bool.
+func pyBool(b bool) string {
+	if b {
+		return "True"
+	}
+	return "False"
+}
+
+// frozensetRepr is Python's repr() of a frozenset of strings, which is its
+// str() too, with the elements sorted.
+func frozensetRepr(s setValue) string {
+	if len(s) == 0 {
+		return "frozenset()"
+	}
+	elems := s.Sorted()
+	for i, elem := range elems {
+		elems[i] = pyrepr.String(elem)
+	}
+	return "frozenset({" + strings.Join(elems, ", ") + "})"
+}
+
 // pyValueRepr renders a literal's value like Python's repr().
 func pyValueRepr(v any) string {
 	switch val := v.(type) {
 	case nil:
 		return "None"
 	case bool:
-		if val {
-			return "True"
-		}
-		return "False"
+		return pyBool(val)
 	case int64:
 		return strconv.FormatInt(val, 10)
 	case decimal.Decimal:
@@ -391,10 +418,7 @@ func valueString(v any) string {
 	case nil:
 		return ""
 	case bool:
-		if val {
-			return "True"
-		}
-		return "False"
+		return pyBool(val)
 	case string:
 		return val
 	case int64:
@@ -404,15 +428,7 @@ func valueString(v any) string {
 	case *ast.Date:
 		return val.String()
 	case setValue:
-		if len(val) == 0 {
-			return "frozenset()"
-		}
-		elems := val.Sorted()
-		quoted := make([]string, len(elems))
-		for i, elem := range elems {
-			quoted[i] = fmt.Sprintf("'%s'", elem)
-		}
-		return "frozenset({" + strings.Join(quoted, ", ") + "})"
+		return frozensetRepr(val)
 	case listValue:
 		return val.String()
 	case *costValue:

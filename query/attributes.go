@@ -48,11 +48,23 @@ var structures = map[dtype]map[string]attributeDef{
 			return nil
 		}},
 	},
-	tDate: {
-		"year":  {tInt, func(v any) any { return int64(v.(*ast.Date).Year()) }},
-		"month": {tInt, func(v any) any { return int64(v.(*ast.Date).Month()) }},
-		"day":   {tInt, func(v any) any { return int64(v.(*ast.Date).Day()) }},
-	},
+	tDate: dateAttributes(),
+}
+
+// dateParts are the year, month and day of a date: its attributes, the
+// functions and the columns of those names.
+var dateParts = map[string]func(d *ast.Date) int64{
+	"year":  func(d *ast.Date) int64 { return int64(d.Year()) },
+	"month": func(d *ast.Date) int64 { return int64(d.Month()) },
+	"day":   func(d *ast.Date) int64 { return int64(d.Day()) },
+}
+
+func dateAttributes() map[string]attributeDef {
+	attributes := make(map[string]attributeDef, len(dateParts))
+	for name, part := range dateParts {
+		attributes[name] = attributeDef{tInt, func(v any) any { return part(v.(*ast.Date)) }}
+	}
+	return attributes
 }
 
 // cAttribute reads an attribute of a structured value, NULL for NULL, like

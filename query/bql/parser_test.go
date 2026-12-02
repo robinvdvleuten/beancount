@@ -382,7 +382,7 @@ func TestParseFromTableEndsTheClause(t *testing.T) {
 			_, err := Parse(test.query)
 			var parseErr *ParseError
 			assert.True(t, errors.As(err, &parseErr), "got %v", err)
-			assert.Equal(t, test.offset, parseErr.Pos.Offset)
+			assert.Equal(t, test.offset, parseErr.Offset)
 		})
 	}
 }
@@ -476,7 +476,7 @@ func TestParseSemicolonComment(t *testing.T) {
 		_, err := Parse(tc.query)
 		parseErr, ok := err.(*ParseError)
 		assert.True(t, ok, tc.query)
-		assert.Equal(t, tc.offset, parseErr.Pos.Offset, tc.query)
+		assert.Equal(t, tc.offset, parseErr.Offset, tc.query)
 	}
 }
 
@@ -504,7 +504,7 @@ func TestParseBlockComment(t *testing.T) {
 		_, err := Parse(tc.query)
 		parseErr, ok := err.(*ParseError)
 		assert.True(t, ok, tc.query)
-		assert.Equal(t, tc.offset, parseErr.Pos.Offset, tc.query)
+		assert.Equal(t, tc.offset, parseErr.Offset, tc.query)
 	}
 }
 
@@ -583,15 +583,6 @@ func TestParseErrors(t *testing.T) {
 		_, err := Parse(query)
 		assert.Error(t, err, query)
 	}
-}
-
-func TestParseErrorHasPosition(t *testing.T) {
-	_, err := Parse("SELECT date,\n  bogus(")
-	assert.Error(t, err)
-
-	parseErr := err.(*ParseError)
-	assert.Equal(t, 2, parseErr.Pos.Line)
-	assert.NotZero(t, parseErr.GetPosition())
 }
 
 // TestParseErrorOffset checks that a syntax error is placed where
@@ -678,7 +669,7 @@ func TestParseErrorOffset(t *testing.T) {
 		_, err := Parse(tc.query)
 		parseErr, ok := err.(*ParseError)
 		assert.True(t, ok, tc.query)
-		assert.Equal(t, tc.offset, parseErr.Pos.Offset, tc.query)
+		assert.Equal(t, tc.offset, parseErr.Offset, tc.query)
 	}
 }
 
@@ -720,7 +711,7 @@ func TestParseList(t *testing.T) {
 		_, err := Parse(tc.query)
 		parseErr, ok := err.(*ParseError)
 		assert.True(t, ok, tc.query)
-		assert.Equal(t, tc.offset, parseErr.Pos.Offset, tc.query)
+		assert.Equal(t, tc.offset, parseErr.Offset, tc.query)
 	}
 }
 
@@ -769,7 +760,7 @@ func TestParseAttributeSubscript(t *testing.T) {
 		_, err := Parse(tc.query)
 		parseErr, ok := err.(*ParseError)
 		assert.True(t, ok, tc.query)
-		assert.Equal(t, tc.offset, parseErr.Pos.Offset, tc.query)
+		assert.Equal(t, tc.offset, parseErr.Offset, tc.query)
 	}
 }
 
@@ -831,7 +822,7 @@ func TestParsePythonWhitespace(t *testing.T) {
 	_, err := Parse("SELECT account,\u200bdate")
 	parseErr, ok := err.(*ParseError)
 	assert.True(t, ok)
-	assert.Equal(t, 15, parseErr.Pos.Offset)
+	assert.Equal(t, 15, parseErr.Offset)
 }
 
 func TestParseHaving(t *testing.T) {
@@ -880,6 +871,6 @@ func TestParseDoubledQuotes(t *testing.T) {
 		_, err := Parse(tc.query)
 		parseErr, ok := err.(*ParseError)
 		assert.True(t, ok, tc.query)
-		assert.Equal(t, tc.offset, parseErr.Pos.Offset, tc.query)
+		assert.Equal(t, tc.offset, parseErr.Offset, tc.query)
 	}
 }

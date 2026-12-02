@@ -10,6 +10,7 @@ import (
 	"github.com/robinvdvleuten/beancount/ast"
 	"github.com/robinvdvleuten/beancount/internal/pydecimal"
 	"github.com/robinvdvleuten/beancount/ledger"
+	"github.com/robinvdvleuten/beancount/query/bql"
 	"github.com/shopspring/decimal"
 )
 
@@ -66,8 +67,12 @@ type funcOverload struct {
 }
 
 // funcDef is a simple function with one or more overloads, tried in order.
+// A function with a rewrite is one beanquery compiles itself: once its
+// arguments match an overload, which then only types the call and has no
+// call of its own, or whatever they are when it has no overloads.
 type funcDef struct {
 	overloads []funcOverload
+	rewrite   func(c *compiler, node *bql.Call, args []cexpr) (cexpr, error)
 }
 
 // matchOverload selects the overload for the argument types as
@@ -89,7 +94,6 @@ func (d *funcDef) matchOverload(argTypes []dtype) (*funcOverload, []dtype) {
 	return overload, sig
 }
 
-// accepts reports whether the overload takes arguments of types argTypes.
 func (o *funcOverload) accepts(argTypes []dtype) bool {
 	if len(o.params) != len(argTypes) {
 		return false
@@ -102,8 +106,6 @@ func (o *funcOverload) accepts(argTypes []dtype) bool {
 	return true
 }
 
-// paramAccepts reports whether a parameter of type param takes an argument
-// of type arg.
 func paramAccepts(param, arg dtype) bool {
 	switch param {
 	case arg:
@@ -125,13 +127,13 @@ var functions = map[string]*funcDef{
 		}},
 		{[]dtype{tPosition}, tPosition, func(_ *evalRow, args []any) any {
 			p := args[0].(*positionValue)
-			return &positionValue{Units: amountValue{Number: p.Units.Number.Abs(), Currency: p.Units.Currency}, Cost: p.Cost}
+			return p.withNumber(p.Units.Number.Abs())
 		}},
 		{[]dtype{tInventory}, tInventory, func(_ *evalRow, args []any) any {
 			inv := args[0].(*inventoryValue)
 			result := newInventory()
 			for _, p := range inv.Positions() {
-				result.AddPosition(&positionValue{Units: amountValue{Number: p.Units.Number.Abs(), Currency: p.Units.Currency}, Cost: p.Cost})
+				result.AddPosition(p.withNumber(p.Units.Number.Abs()))
 			}
 			return result
 		}},
@@ -147,7 +149,7 @@ var functions = map[string]*funcDef{
 		}},
 		{[]dtype{tPosition}, tPosition, func(_ *evalRow, args []any) any {
 			p := args[0].(*positionValue)
-			return &positionValue{Units: amountValue{Number: p.Units.Number.Neg(), Currency: p.Units.Currency}, Cost: p.Cost}
+			return p.withNumber(p.Units.Number.Neg())
 		}},
 		{[]dtype{tInventory}, tInventory, func(_ *evalRow, args []any) any {
 			return args[0].(*inventoryValue).Neg()
@@ -155,21 +157,9 @@ var functions = map[string]*funcDef{
 	}},
 
 	// Date functions.
-	"year": {overloads: []funcOverload{
-		{[]dtype{tDate}, tInt, func(_ *evalRow, args []any) any {
-			return int64(args[0].(*ast.Date).Year())
-		}},
-	}},
-	"month": {overloads: []funcOverload{
-		{[]dtype{tDate}, tInt, func(_ *evalRow, args []any) any {
-			return int64(args[0].(*ast.Date).Month())
-		}},
-	}},
-	"day": {overloads: []funcOverload{
-		{[]dtype{tDate}, tInt, func(_ *evalRow, args []any) any {
-			return int64(args[0].(*ast.Date).Day())
-		}},
-	}},
+	"year":  datePartFunction("year"),
+	"month": datePartFunction("month"),
+	"day":   datePartFunction("day"),
 	"quarter": {overloads: []funcOverload{
 		{[]dtype{tDate}, tString, func(_ *evalRow, args []any) any {
 			d := args[0].(*ast.Date)
@@ -183,15 +173,11 @@ var functions = map[string]*funcDef{
 	}},
 	"yearmonth": {overloads: []funcOverload{
 		{[]dtype{tDate}, tDate, func(_ *evalRow, args []any) any {
-			d := args[0].(*ast.Date)
-			return &ast.Date{Time: time.Date(d.Year(), d.Month(), 1, 0, 0, 0, 0, time.UTC)}
+			return dateTrunc("month", args[0].(*ast.Date))
 		}},
 	}},
 	"today": {overloads: []funcOverload{
-		{[]dtype{}, tDate, func(_ *evalRow, _ []any) any {
-			now := time.Now()
-			return &ast.Date{Time: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)}
-		}},
+		{[]dtype{}, tDate, func(*evalRow, []any) any { return today() }},
 	}},
 	"date": {overloads: []funcOverload{
 		{[]dtype{tInt, tInt, tInt}, tDate, func(_ *evalRow, args []any) any {
@@ -239,8 +225,7 @@ var functions = map[string]*funcDef{
 	}},
 	"date_add": {overloads: []funcOverload{
 		{[]dtype{tDate, tInt}, tDate, func(_ *evalRow, args []any) any {
-			d := args[0].(*ast.Date)
-			return &ast.Date{Time: d.AddDate(0, 0, int(args[1].(int64)))}
+			return addDays(args[0].(*ast.Date), args[1].(int64))
 		}},
 	}},
 	"date_diff": {overloads: []funcOverload{
@@ -299,9 +284,7 @@ var functions = map[string]*funcDef{
 			return nil
 		}},
 	}},
-	// Like beanquery's, a stub that only types the call, which compiles
-	// as columnRewrites rewrites it.
-	"has_account": {overloads: []funcOverload{{params: []dtype{tString}, result: tBool}}},
+	"has_account": {overloads: []funcOverload{{params: []dtype{tString}, result: tBool}}, rewrite: rewriteHasAccount},
 
 	// Amount, position, and inventory functions.
 	"number": {overloads: []funcOverload{
@@ -349,13 +332,7 @@ var functions = map[string]*funcDef{
 	"only": {overloads: []funcOverload{
 		{[]dtype{tString, tInventory}, tAmount, func(_ *evalRow, args []any) any {
 			currency := args[0].(string)
-			total := decimal.Decimal{}
-			for _, p := range args[1].(*inventoryValue).Positions() {
-				if p.Units.Currency == currency {
-					total = pydecimal.Add(total, p.Units.Number)
-				}
-			}
-			return &amountValue{Number: total, Currency: currency}
+			return &amountValue{Number: args[1].(*inventoryValue).unitsOf(currency), Currency: currency}
 		}},
 	}},
 	"filter_currency": {overloads: []funcOverload{
@@ -438,7 +415,7 @@ var functions = map[string]*funcDef{
 		{[]dtype{tPosition, tString}, tPosition, func(row *evalRow, args []any) any {
 			p := args[0].(*positionValue)
 			if accountInvertsSign(row.Ctx, args[1].(string)) {
-				return &positionValue{Units: amountValue{Number: p.Units.Number.Neg(), Currency: p.Units.Currency}, Cost: p.Cost}
+				return p.withNumber(p.Units.Number.Neg())
 			}
 			return p
 		}},
@@ -603,11 +580,18 @@ var functions = map[string]*funcDef{
 		}},
 	}},
 
-	// Metadata functions. Like beanquery's, stubs that only type the
-	// call, which compiles as columnRewrites rewrites it.
-	"meta":       {overloads: []funcOverload{{params: []dtype{tString}, result: tAny}}},
-	"entry_meta": {overloads: []funcOverload{{params: []dtype{tString}, result: tAny}}},
-	"any_meta":   {overloads: []funcOverload{{params: []dtype{tString}, result: tAny}}},
+	"meta":       {overloads: []funcOverload{{params: []dtype{tString}, result: tAny}}, rewrite: rewriteMeta},
+	"entry_meta": {overloads: []funcOverload{{params: []dtype{tString}, result: tAny}}, rewrite: rewriteEntryMeta},
+	"any_meta":   {overloads: []funcOverload{{params: []dtype{tString}, result: tAny}}, rewrite: rewriteAnyMeta},
+	"coalesce":   {rewrite: compileCoalesce},
+}
+
+// datePartFunction is the function of dateParts' name.
+func datePartFunction(name string) *funcDef {
+	part := dateParts[name]
+	return &funcDef{overloads: []funcOverload{
+		{[]dtype{tDate}, tInt, func(_ *evalRow, args []any) any { return part(args[0].(*ast.Date)) }},
+	}}
 }
 
 // ledgerPosition returns p as the ledger values it.
@@ -635,12 +619,11 @@ func priceDate(date *ast.Date) *ast.Date {
 	if date != nil {
 		return date
 	}
-	now := time.Now()
-	return &ast.Date{Time: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)}
+	return today()
 }
 
 func getPrice(row *evalRow, from, to string, date *ast.Date) any {
-	if rate, ok := priceLookup(row.Ctx, priceDate(date), from, to); ok {
+	if rate, ok := row.Ctx.Ledger.GetPrice(priceDate(date), from, to); ok {
 		return rate
 	}
 	return nil
@@ -719,36 +702,26 @@ func safeDiv(a, b decimal.Decimal) decimal.Decimal {
 	return pydecimal.Quo(a, b)
 }
 
-// accountOrder is the canonical account type ordering used for sort keys and
-// sign correction.
-var accountOrder = []ast.AccountType{
-	ast.AccountTypeAssets,
-	ast.AccountTypeLiabilities,
-	ast.AccountTypeEquity,
-	ast.AccountTypeIncome,
-	ast.AccountTypeExpenses,
-}
-
+// accountType is the type of an account's root, by the ledger's account
+// names.
 func accountType(ctx *Context, account string) (ast.AccountType, bool) {
-	root := account
-	if idx := strings.Index(account, ":"); idx >= 0 {
-		root = account[:idx]
-	}
-	return ctx.Ledger.Config().GetAccountTypeFromName(root)
+	return ctx.Ledger.Config().GetAccountTypeFromName(ast.Account(account).Root())
 }
 
-// accountSortKey renders a sortable key placing accounts in canonical type
-// order (Assets, Liabilities, Equity, Income, Expenses).
-func accountSortKey(ctx *Context, account string) string {
+// isIncomeStatement reports whether an account is an income or an expenses
+// account, whose balance summarization moves into equity.
+func isIncomeStatement(ctx *Context, account string) bool {
 	typ, ok := accountType(ctx, account)
-	index := len(accountOrder)
-	if ok {
-		for i, t := range accountOrder {
-			if t == typ {
-				index = i
-				break
-			}
-		}
+	return ok && (typ == ast.AccountTypeIncome || typ == ast.AccountTypeExpenses)
+}
+
+// accountSortKey renders a sortable key placing accounts in the order of
+// their types, ast.AccountType's (Assets, Liabilities, Equity, Income,
+// Expenses), an account of no type after them.
+func accountSortKey(ctx *Context, account string) string {
+	index := int(ast.AccountTypeExpenses)
+	if typ, ok := accountType(ctx, account); ok {
+		index = int(typ - ast.AccountTypeAssets)
 	}
 	return fmt.Sprintf("%d-%s", index, account)
 }
@@ -759,38 +732,4 @@ func accountSortKey(ctx *Context, account string) string {
 func accountInvertsSign(ctx *Context, account string) bool {
 	typ, ok := accountType(ctx, account)
 	return !ok || typ != ast.AccountTypeAssets && typ != ast.AccountTypeExpenses
-}
-
-func metaValue(v *ast.MetadataValue) any {
-	if v == nil {
-		return nil
-	}
-	switch {
-	case v.StringValue != nil:
-		return v.StringValue.String()
-	case v.Date != nil:
-		return v.Date
-	case v.Account != nil:
-		return string(*v.Account)
-	case v.Currency != nil:
-		return *v.Currency
-	case v.Tag != nil:
-		return string(*v.Tag)
-	case v.Link != nil:
-		return string(*v.Link)
-	case v.Number != nil:
-		if number, err := decimal.NewFromString(*v.Number); err == nil {
-			return number
-		}
-		return nil
-	case v.Amount != nil:
-		number, err := ledger.ParseAmount(v.Amount)
-		if err != nil {
-			return nil
-		}
-		return &amountValue{Number: number, Currency: v.Amount.Currency}
-	case v.Boolean != nil:
-		return *v.Boolean
-	}
-	return nil
 }

@@ -1,17 +1,15 @@
 package query
 
 import (
-	"context"
-
 	"github.com/robinvdvleuten/beancount/ast"
 	"github.com/robinvdvleuten/beancount/query/bql"
 )
 
 // compiledFrom is the compiled FROM clause of a SELECT or PRINT statement:
 // a filter expression plus summarization transforms. PRINT keeps the
-// entries its expression is true for (entries); a SELECT joins its
-// expression, compiled over postings, into WHERE, as beanquery does, and
-// reads only the transforms here.
+// entries its expression is true for; a SELECT joins its expression,
+// compiled over postings, into WHERE, as beanquery does, and reads only
+// the transforms here.
 type compiledFrom struct {
 	Expr    cexpr
 	OpenOn  *ast.Date
@@ -78,31 +76,10 @@ func (c *compiler) compileFrom(from *bql.From, env *environment) (*compiledFrom,
 	return compiled, nil
 }
 
-// entries returns the directives a statement reads through this FROM
-// clause: the ledger's, summarized by its transforms and then kept by its
-// filter expression. The returned context is the one to evaluate them in; it
-// knows the positions of the postings summarization creates. A nil clause
-// reads every directive.
-func (from *compiledFrom) entries(ctx context.Context, qctx *Context) (*Context, []ast.Directive, error) {
-	qctx, entries := from.transformed(qctx)
-	if from == nil || from.Expr == nil {
-		return qctx, entries, nil
-	}
-
-	kept := make([]ast.Directive, 0, len(entries))
-	for i, entry := range entries {
-		if err := checkCancelled(ctx, i); err != nil {
-			return nil, nil, err
-		}
-		if truthy(from.Expr.eval(&evalRow{Ctx: qctx, Entry: entry})) {
-			kept = append(kept, entry)
-		}
-	}
-	return qctx, kept, nil
-}
-
 // transformed returns the ledger's directives summarized by the clause's
-// transforms, and the context to evaluate them in.
+// transforms, and the context to evaluate them in, which knows the
+// positions of the postings summarization creates. A nil clause reads
+// every directive.
 func (from *compiledFrom) transformed(qctx *Context) (*Context, []ast.Directive) {
 	entries := []ast.Directive(qctx.AST.Directives)
 	if from == nil {

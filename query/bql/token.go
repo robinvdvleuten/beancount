@@ -80,81 +80,6 @@ const (
 	NOTIN
 )
 
-var tokenNames = map[TokenType]string{
-	EOF:     "EOF",
-	ILLEGAL: "ILLEGAL",
-
-	SELECT:   "SELECT",
-	BALANCES: "BALANCES",
-	JOURNAL:  "JOURNAL",
-	PRINT:    "PRINT",
-
-	DISTINCT: "DISTINCT",
-	FROM:     "FROM",
-	WHERE:    "WHERE",
-	GROUP:    "GROUP",
-	HAVING:   "HAVING",
-	ORDER:    "ORDER",
-	PIVOT:    "PIVOT",
-	BY:       "BY",
-	ASC:      "ASC",
-	DESC:     "DESC",
-	LIMIT:    "LIMIT",
-	AS:       "AS",
-	AT:       "AT",
-
-	OPEN:  "OPEN",
-	CLOSE: "CLOSE",
-	CLEAR: "CLEAR",
-	ON:    "ON",
-
-	AND:   "AND",
-	OR:    "OR",
-	NOT:   "NOT",
-	IN:    "IN",
-	IS:    "IS",
-	TRUE:  "TRUE",
-	FALSE: "FALSE",
-	NULL:  "NULL",
-
-	IDENT:   "IDENT",
-	STRING:  "STRING",
-	INTEGER: "INTEGER",
-	DECIMAL: "DECIMAL",
-	DATE:    "DATE",
-	TABLE:   "TABLE",
-
-	LPAREN:    "(",
-	RPAREN:    ")",
-	COMMA:     ",",
-	SEMICOLON: ";",
-	ASTERISK:  "*",
-	SLASH:     "/",
-	PLUS:      "+",
-	MINUS:     "-",
-	TILDE:     "~",
-	DOT:       ".",
-	LBRACKET:  "[",
-	RBRACKET:  "]",
-	EQ:        "=",
-	NE:        "!=",
-	LT:        "<",
-	LTE:       "<=",
-	GT:        ">",
-	GTE:       ">=",
-	PERCENT:   "%",
-	NOTTILDE:  "!~",
-	QTILDE:    "?~",
-	NOTIN:     "NOT IN",
-}
-
-func (t TokenType) String() string {
-	if name, ok := tokenNames[t]; ok {
-		return name
-	}
-	return "UNKNOWN"
-}
-
 // keywords maps upper-cased identifier text to keyword token types.
 // BQL keywords are case-insensitive.
 var keywords = map[string]TokenType{
@@ -208,21 +133,15 @@ var reservedKeywords = func() map[TokenType]struct{} {
 	return types
 }()
 
-// Token represents a lexical token with zero-copy semantics. Like the core
-// beancount parser, tokens store byte offsets into the source buffer instead
-// of materialized strings.
-type Token struct {
-	Type   TokenType
-	Start  int // Byte offset into source buffer
-	End    int // End offset (exclusive)
-	Line   int // Line number (1-indexed)
-	Column int // Column number (1-indexed)
+// token is a lexical token with zero-copy semantics: like the core
+// beancount parser's, it stores byte offsets into the source buffer instead
+// of a materialized string.
+type token struct {
+	typ   TokenType
+	start int
+	end   int // exclusive
 }
 
-// String materializes the token text from the source buffer.
-func (t Token) String(source []byte) string {
-	if t.Start >= len(source) || t.End > len(source) || t.Start > t.End {
-		return ""
-	}
-	return string(source[t.Start:t.End])
+func (t token) text(source []byte) string {
+	return string(source[t.start:t.end])
 }

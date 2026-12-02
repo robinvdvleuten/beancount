@@ -151,7 +151,6 @@ func prepareRenderers(result *table, listSep string) []columnRenderer {
 	return renderers
 }
 
-// renderContext is what a column renderer is built with.
 type renderContext struct {
 	// display is the ledger's display context, which quantizes amounts;
 	// nil leaves them as they are.
@@ -302,13 +301,13 @@ func objectString(v any) string {
 	case nil:
 		return "None"
 	case decimal.Decimal:
-		return decimalLiteral(val)
+		return pydecimal.Fixed(val)
 	case *amountValue:
-		return decimalLiteral(val.Number) + " " + val.Currency
+		return pydecimal.Fixed(val.Number) + " " + val.Currency
 	case *positionValue:
-		return positionString(val, decimalLiteral)
+		return positionString(val, pydecimal.Fixed)
 	case *inventoryValue:
-		return "(" + inventoryString(val, decimalLiteral) + ")"
+		return "(" + inventoryString(val, pydecimal.Fixed) + ")"
 	}
 	return valueString(v)
 }

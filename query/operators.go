@@ -6,10 +6,7 @@ import (
 	"math"
 	"regexp"
 	"regexp/syntax"
-	"strconv"
 	"strings"
-	"time"
-	"unicode"
 
 	"github.com/robinvdvleuten/beancount/ast"
 	"github.com/robinvdvleuten/beancount/internal/pydecimal"
@@ -28,12 +25,34 @@ type opSignature struct {
 	bind   func(r any) func(l any) any
 }
 
-// operatorDef is a binary operator beanquery type-checks: the name its
-// errors give it and its signatures, which an operand pair must match
-// exactly.
+// operatorDef is a binary operator beanquery type-checks: its signatures,
+// which an operand pair must match exactly.
 type operatorDef struct {
-	name       string
 	signatures []opSignature
+}
+
+// pyOpClasses names beanquery's parser node class for each binary
+// operator, which its errors quote; lower-cased, it is the name they give
+// the operator (types.name).
+var pyOpClasses = map[bql.TokenType]string{
+	bql.AND:      "And",
+	bql.OR:       "Or",
+	bql.EQ:       "Equal",
+	bql.NE:       "NotEqual",
+	bql.GT:       "Greater",
+	bql.GTE:      "GreaterEq",
+	bql.LT:       "Less",
+	bql.LTE:      "LessEq",
+	bql.TILDE:    "Match",
+	bql.NOTTILDE: "NotMatch",
+	bql.QTILDE:   "Matches",
+	bql.IN:       "In",
+	bql.NOTIN:    "NotIn",
+	bql.PERCENT:  "Mod",
+	bql.ASTERISK: "Mul",
+	bql.SLASH:    "Div",
+	bql.PLUS:     "Add",
+	bql.MINUS:    "Sub",
 }
 
 func (d *operatorDef) match(l, r dtype) *opSignature {
@@ -51,7 +70,7 @@ func (d *operatorDef) match(l, r dtype) *opSignature {
 // instead; BETWEEN, with three operands, is compileBetween's.
 var operators = func() map[bql.TokenType]*operatorDef {
 	ops := map[bql.TokenType]*operatorDef{
-		bql.TILDE: {name: "match", signatures: []opSignature{
+		bql.TILDE: {signatures: []opSignature{
 			{tString, tString, tBool, func(l, r any) any {
 				return matcher(r.(string))(l.(string))
 			}, func(r any) func(l any) any {
@@ -59,7 +78,7 @@ var operators = func() map[bql.TokenType]*operatorDef {
 				return func(l any) any { return match(l.(string)) }
 			}},
 		}},
-		bql.NOTTILDE: {name: "notmatch", signatures: []opSignature{
+		bql.NOTTILDE: {signatures: []opSignature{
 			{tString, tString, tBool, func(l, r any) any {
 				return !matcher(r.(string))(l.(string))
 			}, func(r any) func(l any) any {
@@ -69,7 +88,7 @@ var operators = func() map[bql.TokenType]*operatorDef {
 		}},
 		// Like beanquery's, ?~ searches the right operand for the left
 		// one, case-sensitively.
-		bql.QTILDE: {name: "matches", signatures: []opSignature{
+		bql.QTILDE: {signatures: []opSignature{
 			{l: tString, r: tString, result: tBool, eval: func(l, r any) any {
 				return mustCompilePattern("", l.(string)).MatchString(r.(string))
 			}},
@@ -81,21 +100,18 @@ var operators = func() map[bql.TokenType]*operatorDef {
 		{tInt, tInt}, {tDecimal, tInt}, {tInt, tDecimal}, {tDecimal, tDecimal},
 		{tDate, tDate}, {tString, tString},
 	}
-	for op, cmp := range map[bql.TokenType]struct {
-		name string
-		test func(int) bool
-	}{
-		bql.EQ:  {"equal", func(c int) bool { return c == 0 }},
-		bql.NE:  {"notequal", func(c int) bool { return c != 0 }},
-		bql.GT:  {"greater", func(c int) bool { return c > 0 }},
-		bql.GTE: {"greatereq", func(c int) bool { return c >= 0 }},
-		bql.LT:  {"less", func(c int) bool { return c < 0 }},
-		bql.LTE: {"lesseq", func(c int) bool { return c <= 0 }},
+	for op, test := range map[bql.TokenType]func(int) bool{
+		bql.EQ:  func(c int) bool { return c == 0 },
+		bql.NE:  func(c int) bool { return c != 0 },
+		bql.GT:  func(c int) bool { return c > 0 },
+		bql.GTE: func(c int) bool { return c >= 0 },
+		bql.LT:  func(c int) bool { return c < 0 },
+		bql.LTE: func(c int) bool { return c <= 0 },
 	} {
-		def := &operatorDef{name: cmp.name}
+		def := &operatorDef{}
 		for _, types := range comparable {
 			def.signatures = append(def.signatures, opSignature{l: types[0], r: types[1], result: tBool, eval: func(l, r any) any {
-				return cmp.test(compareValues(l, r))
+				return test(compareValues(l, r))
 			}})
 		}
 		ops[op] = def
@@ -104,21 +120,20 @@ var operators = func() map[bql.TokenType]*operatorDef {
 	// Arithmetic takes two numbers: an integer when both are integers,
 	// except for division, and a decimal otherwise.
 	for op, arith := range map[bql.TokenType]struct {
-		name    string
 		integer func(l, r int64) int64
 		dec     func(l, r decimal.Decimal) any
 	}{
-		bql.PLUS:     {"add", addInt, func(l, r decimal.Decimal) any { return pydecimal.Add(l, r) }},
-		bql.MINUS:    {"sub", subInt, func(l, r decimal.Decimal) any { return pydecimal.Sub(l, r) }},
-		bql.ASTERISK: {"mul", mulInt, func(l, r decimal.Decimal) any { return pydecimal.Mul(l, r) }},
-		bql.SLASH:    {"div", nil, divide},
+		bql.PLUS:     {addInt, func(l, r decimal.Decimal) any { return pydecimal.Add(l, r) }},
+		bql.MINUS:    {subInt, func(l, r decimal.Decimal) any { return pydecimal.Sub(l, r) }},
+		bql.ASTERISK: {mulInt, func(l, r decimal.Decimal) any { return pydecimal.Mul(l, r) }},
+		bql.SLASH:    {nil, divide},
 	} {
 		dec := func(l, r any) any {
 			ld, _ := asDecimal(l)
 			rd, _ := asDecimal(r)
 			return arith.dec(ld, rd)
 		}
-		def := &operatorDef{name: arith.name, signatures: []opSignature{
+		def := &operatorDef{signatures: []opSignature{
 			{l: tDecimal, r: tDecimal, result: tDecimal, eval: dec},
 			{l: tDecimal, r: tInt, result: tDecimal, eval: dec},
 			{l: tInt, r: tDecimal, result: tDecimal, eval: dec},
@@ -175,7 +190,7 @@ var operators = func() map[bql.TokenType]*operatorDef {
 		}
 		return pydecimal.Rem(ld, rd)
 	}
-	ops[bql.PERCENT] = &operatorDef{name: "mod", signatures: []opSignature{
+	ops[bql.PERCENT] = &operatorDef{signatures: []opSignature{
 		{l: tInt, r: tInt, result: tInt, eval: func(l, r any) any {
 			x, y := l.(int64), r.(int64)
 			if y == 0 {
@@ -259,11 +274,11 @@ type unarySignature struct {
 	eval      func(x any) any
 }
 
-// unaryOperatorDef is a unary operator beanquery type-checks: the name its
-// errors give it and its signatures. tAny matches every operand.
+// unaryOperatorDef is a unary operator beanquery type-checks: its
+// signatures, of which tAny matches every operand, and beanquery's parser
+// node class, which names it like pyOpClasses names a binary operator.
 type unaryOperatorDef struct {
-	name       string
-	pyClass    string // beanquery's parser node class, as its errors quote it
+	pyClass    string
 	signatures []unarySignature
 }
 
@@ -291,10 +306,10 @@ func (d *unaryOperatorDef) match(x dtype) (*unarySignature, dtype) {
 // unaryOperators is the registry of unary operators, beanquery's OPERATORS
 // for Not and Neg.
 var unaryOperators = map[bql.TokenType]*unaryOperatorDef{
-	bql.NOT: {name: "not", pyClass: "Not", signatures: []unarySignature{
+	bql.NOT: {pyClass: "Not", signatures: []unarySignature{
 		{x: tAny, result: tBool, nullSafe: true, eval: func(x any) any { return !truthy(x) }},
 	}},
-	bql.MINUS: {name: "neg", pyClass: "Neg", signatures: []unarySignature{
+	bql.MINUS: {pyClass: "Neg", signatures: []unarySignature{
 		{x: tInt, result: tInt, eval: func(x any) any { return subInt(0, x.(int64)) }},
 		{x: tDecimal, result: tDecimal, eval: func(x any) any { return x.(decimal.Decimal).Neg() }},
 	}},
@@ -451,109 +466,4 @@ func divide(l, r decimal.Decimal) any {
 
 func addDays(d *ast.Date, days int64) *ast.Date {
 	return &ast.Date{Time: d.AddDate(0, 0, int(days))}
-}
-
-// casts are the types beanquery casts an untyped (object) operand to, with
-// the cast function it applies (types.MAP); each is NULL-strict.
-var casts = map[dtype]func(v any) any{
-	tBool:    func(v any) any { return truthy(v) },
-	tDate:    castDate,
-	tDecimal: castDecimal,
-	tString:  func(v any) any { return strValue(v) },
-}
-
-// castDecimal is beanquery's decimal(): a number or a numeric string as a
-// decimal, a boolean as 1 or 0, anything else NULL.
-func castDecimal(v any) any {
-	switch val := v.(type) {
-	case bool:
-		// Python's Decimal(False) is 0, not shopspring's Zero (0E+1).
-		if val {
-			return decimal.NewFromInt(1)
-		}
-		return decimal.New(0, 0)
-	case string:
-		if d, ok := parsePyDecimal(val); ok {
-			return d
-		}
-		return nil
-	}
-	if d, ok := asDecimal(v); ok {
-		return d
-	}
-	return nil
-}
-
-// pyDecimalPattern is the finite numbers Python's Decimal() reads, once
-// parsePyDecimal has normalized the string.
-var pyDecimalPattern = regexp.MustCompile(`^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$`)
-
-// parsePyDecimal reads s as Python's Decimal(s) does: white space around
-// it, underscores anywhere in it and digits of any script. Python's NaN
-// and Infinity have no decimal here, so they read as no number
-// (KNOWN_GAPS.md).
-func parsePyDecimal(s string) (decimal.Decimal, bool) {
-	s = asciiDigits(strings.ReplaceAll(strings.TrimFunc(s, bql.IsSpace), "_", ""))
-	if !pyDecimalPattern.MatchString(s) {
-		return decimal.Decimal{}, false
-	}
-	d, err := decimal.NewFromString(s)
-	return d, err == nil
-}
-
-// asciiDigits replaces every decimal digit of another script with its
-// ASCII digit, as Python's int() and Decimal() read them.
-func asciiDigits(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r > unicode.MaxASCII && unicode.IsDigit(r) {
-			if digit, ok := digitValue(r); ok {
-				return '0' + digit
-			}
-		}
-		return r
-	}, s)
-}
-
-// digitValue is the value of a Unicode decimal digit: each range of
-// unicode.Nd holds whole runs of ten digits, from zero to nine.
-func digitValue(r rune) (rune, bool) {
-	for _, rng := range unicode.Nd.R16 {
-		if lo, hi := rune(rng.Lo), rune(rng.Hi); r >= lo && r <= hi {
-			return (r - lo) % 10, true
-		}
-	}
-	for _, rng := range unicode.Nd.R32 {
-		if lo, hi := rune(rng.Lo), rune(rng.Hi); r >= lo && r <= hi {
-			return (r - lo) % 10, true
-		}
-	}
-	return 0, false
-}
-
-// pyDatePattern is what Python's strptime(s, '%Y-%m-%d') matches: a
-// four-digit year, a month and a day of one or two digits, the day's
-// tens digit possibly a space.
-var pyDatePattern = regexp.MustCompile(`^(\d{4})-(1[0-2]|0[1-9]|[1-9])-(3[01]|[12]\d|0[1-9]|[1-9]| [1-9])$`)
-
-// castDate is beanquery's date(): a date, or a string strptime reads with
-// '%Y-%m-%d' as one (2023-2-1 too), anything else NULL.
-func castDate(v any) any {
-	switch val := v.(type) {
-	case *ast.Date:
-		return val
-	case string:
-		match := pyDatePattern.FindStringSubmatch(asciiDigits(val))
-		if match == nil {
-			return nil
-		}
-		year, _ := strconv.Atoi(match[1])
-		month, _ := strconv.Atoi(match[2])
-		day, _ := strconv.Atoi(strings.TrimSpace(match[3]))
-		t := time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)
-		if year < 1 || t.Day() != day {
-			return nil
-		}
-		return &ast.Date{Time: t}
-	}
-	return nil
 }

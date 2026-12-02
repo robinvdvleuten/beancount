@@ -6,6 +6,7 @@ import (
 
 	"github.com/alecthomas/assert/v2"
 	"github.com/robinvdvleuten/beancount/ast"
+	"github.com/robinvdvleuten/beancount/internal/pydecimal"
 	"github.com/shopspring/decimal"
 )
 
@@ -40,7 +41,7 @@ func TestCastDecimal(t *testing.T) {
 		}
 		d, ok := got.(decimal.Decimal)
 		assert.True(t, ok, input)
-		assert.Equal(t, want, decimalLiteral(d), input)
+		assert.Equal(t, want, pydecimal.Fixed(d), input)
 	}
 }
 
@@ -48,11 +49,15 @@ func TestCastDecimal(t *testing.T) {
 // reads, probed with Python 3.11 ("" where it fails).
 func TestCastDate(t *testing.T) {
 	for input, want := range map[string]string{
-		"2023-2-1":    "2023-02-01",
-		"2023-02-1":   "2023-02-01",
-		"2023-2- 1":   "2023-02-01",
-		"2023-12-31":  "2023-12-31",
-		"２０２３-01-01":  "2023-01-01",
+		"2023-2-1":   "2023-02-01",
+		"2023-02-1":  "2023-02-01",
+		"2023-2- 1":  "2023-02-01",
+		"2023-12-31": "2023-12-31",
+		"２０２３-01-01": "2023-01-01",
+		// Python's \d is a digit of any script, its [1-9] an ASCII one.
+		"2023-01-1２":  "2023-01-12",
+		"2023-01-0２":  "",
+		"2023-1２-01":  "",
 		"2023-02-01 ": "",
 		"23-02-01":    "",
 		"02023-02-01": "",

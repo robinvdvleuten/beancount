@@ -5,11 +5,11 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"fmt"
+	"maps"
 
 	"github.com/robinvdvleuten/beancount/ast"
 	"github.com/robinvdvleuten/beancount/internal/pydecimal"
 	"github.com/robinvdvleuten/beancount/ledger"
-	"github.com/shopspring/decimal"
 )
 
 // Context carries the processed ledger data a query executes against: the
@@ -71,28 +71,47 @@ type columnDef struct {
 	eval func(row *evalRow) any
 }
 
-// entryColumns are the entries table's columns, on directives.
-var entryColumns = map[string]*columnDef{
-	"date":        {tDate, func(row *evalRow) any { return row.Entry.Date() }},
-	"year":        {tInt, func(row *evalRow) any { return int64(row.Entry.Date().Year()) }},
-	"month":       {tInt, func(row *evalRow) any { return int64(row.Entry.Date().Month()) }},
-	"day":         {tInt, func(row *evalRow) any { return int64(row.Entry.Date().Day()) }},
-	"type":        {tString, func(row *evalRow) any { return string(row.Entry.Kind()) }},
-	"filename":    {tString, func(row *evalRow) any { return row.Entry.Position().Filename }},
-	"lineno":      {tInt, func(row *evalRow) any { return int64(row.Entry.Position().Line) }},
-	"id":          {tString, func(row *evalRow) any { return entryID(row.Entry) }},
-	"flag":        {tString, txnColumn(func(txn *ast.Transaction) any { return txn.Flag })},
-	"payee":       {tString, txnColumn(payeeValue)},
-	"narration":   {tString, txnColumn(func(txn *ast.Transaction) any { return txn.Narration.String() })},
-	"description": {tString, txnColumn(descriptionValue)},
-	"tags":        {tSet, taggedColumn(tagSet)},
-	"links":       {tSet, taggedColumn(linkSet)},
-	"meta":        {tDict, func(row *evalRow) any { return entryMeta(row.Entry) }},
-	"accounts":    {tAccountSet, func(row *evalRow) any { return accountSet(row.Entry) }},
+// directiveColumns are the columns the entries and postings tables share,
+// read from the row's directive, a posting row's being its transaction: its
+// date and the parts of it, and beancount's Transaction fields, NULL for a
+// directive without them.
+var directiveColumns = func() map[string]*columnDef {
+	columns := map[string]*columnDef{
+		"date":        {tDate, func(row *evalRow) any { return row.Entry.Date() }},
+		"type":        {tString, func(row *evalRow) any { return string(row.Entry.Kind()) }},
+		"id":          {tString, func(row *evalRow) any { return entryID(row.Entry) }},
+		"flag":        {tString, txnColumn(func(txn *ast.Transaction) any { return txn.Flag })},
+		"payee":       {tString, txnColumn(payeeValue)},
+		"narration":   {tString, txnColumn(func(txn *ast.Transaction) any { return txn.Narration.String() })},
+		"description": {tString, txnColumn(descriptionValue)},
+		"tags":        {tSet, taggedColumn(tagSet)},
+		"links":       {tSet, taggedColumn(linkSet)},
+		"accounts":    {tAccountSet, func(row *evalRow) any { return accountSet(row.Entry) }},
+	}
+	for name, part := range dateParts {
+		columns[name] = &columnDef{tInt, func(row *evalRow) any { return part(row.Entry.Date()) }}
+	}
+	return columns
+}()
+
+// withColumns is the columns of shared and a Table's own.
+func withColumns(shared, own map[string]*columnDef) map[string]*columnDef {
+	columns := maps.Clone(shared)
+	maps.Copy(columns, own)
+	return columns
 }
 
-// postingColumns are the postings table's columns, on posting rows.
-var postingColumns = map[string]*columnDef{
+// entryColumns are the entries table's columns, on directives: the
+// directive's own location and meta.
+var entryColumns = withColumns(directiveColumns, map[string]*columnDef{
+	"filename": {tString, func(row *evalRow) any { return row.Entry.Position().Filename }},
+	"lineno":   {tInt, func(row *evalRow) any { return int64(row.Entry.Position().Line) }},
+	"meta":     {tDict, func(row *evalRow) any { return entryMeta(row.Entry) }},
+})
+
+// postingColumns are the postings table's columns, on posting rows: the
+// posting's own location and meta.
+var postingColumns = withColumns(directiveColumns, map[string]*columnDef{
 	"account":       {tString, func(row *evalRow) any { return string(row.Posting.Account) }},
 	"position":      {tPosition, positionColumn},
 	"change":        {tPosition, positionColumn},
@@ -162,24 +181,9 @@ var postingColumns = map[string]*columnDef{
 		}
 		return nil
 	}},
-
-	// Transaction-level context, shared with the entry environment.
-	"date":        {tDate, func(row *evalRow) any { return row.Entry.Date() }},
-	"year":        {tInt, func(row *evalRow) any { return int64(row.Entry.Date().Year()) }},
-	"month":       {tInt, func(row *evalRow) any { return int64(row.Entry.Date().Month()) }},
-	"day":         {tInt, func(row *evalRow) any { return int64(row.Entry.Date().Day()) }},
-	"type":        {tString, func(row *evalRow) any { return string(row.Entry.Kind()) }},
-	"id":          {tString, func(row *evalRow) any { return entryID(row.Entry) }},
-	"flag":        {tString, func(row *evalRow) any { return row.Txn.Flag }},
-	"payee":       {tString, func(row *evalRow) any { return payeeValue(row.Txn) }},
-	"narration":   {tString, func(row *evalRow) any { return row.Txn.Narration.String() }},
-	"description": {tString, func(row *evalRow) any { return descriptionValue(row.Txn) }},
-	"tags":        {tSet, func(row *evalRow) any { return tagSet(row.Txn) }},
-	"links":       {tSet, func(row *evalRow) any { return linkSet(row.Txn) }},
-	"meta":        {tDict, func(row *evalRow) any { return postingMeta(row.Posting) }},
-	"entry":       {tTransaction, func(row *evalRow) any { return &transactionValue{txn: row.Txn, ctx: row.Ctx} }},
-	"accounts":    {tAccountSet, func(row *evalRow) any { return accountSet(row.Txn) }},
-}
+	"meta":  {tDict, func(row *evalRow) any { return postingMeta(row.Posting) }},
+	"entry": {tTransaction, func(row *evalRow) any { return &transactionValue{txn: row.Txn, ctx: row.Ctx} }},
+})
 
 // environment is a Table, what a query reads and its clauses compile
 // against, like one of beanquery's tables: its columns, the name its errors
@@ -234,8 +238,8 @@ var tables = map[string]*environment{
 	accountsTable.table:     accountsTable,
 }
 
-// txnColumn wraps a transaction accessor into an entry-environment column
-// that yields NULL for non-transaction directives.
+// txnColumn wraps a transaction accessor into a column that yields NULL
+// for non-transaction directives.
 func txnColumn(eval func(txn *ast.Transaction) any) func(row *evalRow) any {
 	return func(row *evalRow) any {
 		if txn, ok := row.Entry.(*ast.Transaction); ok {
@@ -272,7 +276,7 @@ func costColumn(eval func(c *costValue) any) func(row *evalRow) any {
 // an empty payee written as "". Narration has no such NULL: beancount
 // gives a transaction without strings an empty narration.
 func payeeValue(txn *ast.Transaction) any {
-	if txn.Payee.HasRaw() || !txn.Payee.IsEmpty() {
+	if txn.Payee.Written() {
 		return txn.Payee.String()
 	}
 	return nil
@@ -297,9 +301,8 @@ type tagged interface {
 	AllLinks() []ast.Link
 }
 
-// taggedColumn wraps a tags or links accessor into an entry-environment
-// column that, like beanquery's getattr, yields NULL for a directive without
-// tags and links.
+// taggedColumn wraps a tags or links accessor into a column that, like
+// beanquery's getattr, yields NULL for a directive without tags and links.
 func taggedColumn(eval func(tagged) setValue) func(row *evalRow) any {
 	return func(row *evalRow) any {
 		if entry, ok := row.Entry.(tagged); ok {
@@ -369,9 +372,6 @@ func postingPrice(posting *ast.Posting) any {
 	return &amountValue{Number: number, Currency: currency}
 }
 
-// postingWeight computes the booking weight of a booked position: units at
-// cost if a cost basis is attached, converted at the posting's price if one
-// is attached, and the plain units otherwise.
 // positionColumn is the row's position, or NULL for a posting without one:
 // a nil *positionValue boxed in an any would not read as NULL.
 func positionColumn(row *evalRow) any {
@@ -381,6 +381,9 @@ func positionColumn(row *evalRow) any {
 	return row.Position
 }
 
+// postingWeight computes the booking weight of a booked position: units at
+// cost if a cost basis is attached, converted at the posting's price if one
+// is attached, and the plain units otherwise.
 func postingWeight(posting *ast.Posting, position *positionValue) any {
 	if position == nil {
 		return nil
@@ -398,9 +401,4 @@ func postingWeight(posting *ast.Posting, position *positionValue) any {
 		}
 	}
 	return &position.Units
-}
-
-// priceLookup fetches a conversion rate from the ledger's prices.
-func priceLookup(ctx *Context, date *ast.Date, from, to string) (decimal.Decimal, bool) {
-	return ctx.Ledger.GetPrice(date, from, to)
 }

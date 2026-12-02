@@ -37,7 +37,6 @@ var pricesTable = &environment{
 	rows:     directiveRows[*ast.Price],
 }
 
-// eventsTable has one row per event directive.
 var eventsTable = &environment{
 	columns: map[string]*columnDef{
 		"meta":        metaColumn,
@@ -65,7 +64,6 @@ var commoditiesTable = &environment{
 	rows:     commodityRows,
 }
 
-// commodityRows visits the commodities table's rows.
 func commodityRows(ctx context.Context, qctx *Context, entries []ast.Directive, visit func(*evalRow)) error {
 	var currencies []string
 	last := make(map[string]*ast.Commodity)
@@ -186,7 +184,6 @@ type accountRow struct {
 	close   *ast.Close
 }
 
-// accountRows visits the accounts table's rows.
 func accountRows(ctx context.Context, qctx *Context, entries []ast.Directive, visit func(*evalRow)) error {
 	var rows []*accountRow
 	byAccount := make(map[ast.Account]*accountRow)
@@ -288,7 +285,6 @@ var (
 	// metaColumn is a directive's meta, typed like beanquery's Metadata
 	// columns, which render without filename and lineno.
 	metaColumn = &columnDef{tMetadata, func(row *evalRow) any { return entryMeta(row.Entry) }}
-	// dateColumn is a directive's date.
 	dateColumn = &columnDef{tDate, func(row *evalRow) any { return row.Entry.Date() }}
 )
 
@@ -305,14 +301,12 @@ func directiveAmount(amount *ast.Amount) any {
 	return &amountValue{Number: number, Currency: amount.Currency}
 }
 
-// transactionColumns are transactionAttributes read from a row's
-// transaction.
+// transactionColumns are the transactions table's columns: meta and
+// transactionFields.
 func transactionColumns() map[string]*columnDef {
-	columns := make(map[string]*columnDef, len(transactionAttributes))
-	for name, attr := range transactionAttributes {
-		columns[name] = &columnDef{attr.typ, func(row *evalRow) any {
-			return attr.get(&transactionValue{txn: row.Entry.(*ast.Transaction), ctx: row.Ctx})
-		}}
+	columns := map[string]*columnDef{"meta": metaColumn}
+	for _, name := range transactionFields {
+		columns[name] = directiveColumns[name]
 	}
 	return columns
 }

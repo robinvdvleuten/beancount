@@ -25,11 +25,19 @@ func (c *compiler) compilePrint(p *bql.Print) (*compiledPrint, error) {
 	return &compiledPrint{from: from}, nil
 }
 
-// run prints the directives the FROM clause reads as beancount text, like
-// bean-query's print: a transaction's postings as booked, and a failed
-// balance assertion with its difference.
+// run prints the directives the FROM clause reads, the entries table's
+// rows its expression keeps, as beancount text, like bean-query's print: a
+// transaction's postings as booked, and a failed balance assertion with
+// its difference.
 func (p *compiledPrint) run(ctx context.Context, qctx *Context, out output) error {
-	qctx, entries, err := p.from.entries(ctx, qctx)
+	var where cexpr
+	if p.from != nil {
+		where = p.from.Expr
+	}
+	var entries []ast.Directive
+	_, err := scanRows(ctx, qctx, entriesTable, p.from, where, func(row *evalRow) {
+		entries = append(entries, row.Entry)
+	})
 	if err != nil {
 		return err
 	}

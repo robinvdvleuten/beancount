@@ -1,27 +1,16 @@
 package bql
 
-import (
-	"fmt"
+import "fmt"
 
-	"github.com/robinvdvleuten/beancount/ast"
-)
-
-// ParseError represents an error that occurred while parsing a BQL query.
-// Pos is where beanquery's parser fails, which is not always the offending
-// token (see the parser's nameErrorf and clauseErrorf).
+// ParseError is a statement beanquery's parser rejects as a syntax error.
+// Offset is the byte offset where beanquery's parser fails, which is not
+// always the offending token (see the parser's nameError).
 type ParseError struct {
-	Pos     ast.Position
-	Message string
+	Offset int
 }
 
 func (e *ParseError) Error() string {
-	return fmt.Sprintf("%s: %s", e.Pos, e.Message)
-}
-
-// GetPosition implements the positioned-error interface used by the CLI
-// error renderer.
-func (e *ParseError) GetPosition() ast.Position {
-	return e.Pos
+	return fmt.Sprintf("syntax error at offset %d", e.Offset)
 }
 
 // ValueError is a statement beanquery's parser rejects with a Python

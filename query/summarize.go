@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/robinvdvleuten/beancount/ast"
-	"github.com/shopspring/decimal"
+	"github.com/robinvdvleuten/beancount/internal/pydecimal"
 )
 
 // applyFromTransforms applies the FROM clause's summarization transforms to
@@ -67,8 +67,7 @@ func openTransform(qctx *Context, entries []ast.Directive, openDate *ast.Date) [
 	// beancount's transfer entries: accounts in sorted order, each position
 	// adding its cost value, so the earnings positions keep beancount's order.
 	for _, account := range sortedAccounts(accounts) {
-		typ, ok := accountType(qctx, account)
-		if !ok || (typ != ast.AccountTypeIncome && typ != ast.AccountTypeExpenses) {
+		if !isIncomeStatement(qctx, account) {
 			continue
 		}
 		target, ok := accounts[earnings]
@@ -93,7 +92,7 @@ func openTransform(qctx *Context, entries []ast.Directive, openDate *ast.Date) [
 	}
 	// Like beancount's entry_sortkey: the opening transactions have no
 	// source line, so they sort before a price on the same date.
-	sort.Stable(ast.Directives(summary))
+	ast.Directives(summary).Sort()
 
 	return append(summary, after...)
 }
@@ -217,7 +216,7 @@ func conversionTransaction(qctx *Context, entries []ast.Directive, date *ast.Dat
 	for _, p := range costs.Positions() {
 		units := amountValue{Number: p.Units.Number.Neg(), Currency: p.Units.Currency}
 		leg := ast.NewPosting(ast.Account(account),
-			ast.WithAmount(numberString(units.Number), units.Currency),
+			ast.WithAmount(pydecimal.Fixed(units.Number), units.Currency),
 			ast.WithPrice(price))
 		qctx.summarized[leg] = &positionValue{Units: units}
 		postings = append(postings, leg)
@@ -252,8 +251,7 @@ func clearTransform(qctx *Context, entries []ast.Directive) []ast.Directive {
 	transferDate := &ast.Date{Time: lastDate}
 	result := entries
 	for _, account := range sortedAccounts(accounts) {
-		typ, ok := accountType(qctx, account)
-		if !ok || (typ != ast.AccountTypeIncome && typ != ast.AccountTypeExpenses) {
+		if !isIncomeStatement(qctx, account) {
 			continue
 		}
 		inventory := accounts[account]
@@ -298,10 +296,10 @@ func balanceTransaction(qctx *Context, date *ast.Date, narration, flag, account,
 		if negate {
 			units.Number = units.Number.Neg()
 		}
-		opts := []ast.PostingOption{ast.WithAmount(numberString(units.Number), units.Currency)}
+		opts := []ast.PostingOption{ast.WithAmount(pydecimal.Fixed(units.Number), units.Currency)}
 		if p.Cost != nil {
 			cost := ast.NewCostWithDate(
-				ast.NewAmount(numberString(p.Cost.Number), p.Cost.Currency), p.Cost.Date)
+				ast.NewAmount(pydecimal.Fixed(p.Cost.Number), p.Cost.Currency), p.Cost.Date)
 			cost.Label = p.Cost.Label
 			opts = append(opts, ast.WithCost(cost))
 		}
@@ -313,7 +311,7 @@ func balanceTransaction(qctx *Context, date *ast.Date, narration, flag, account,
 		if !negate {
 			value.Number = value.Number.Neg()
 		}
-		leg = ast.NewPosting(ast.Account(equity), ast.WithAmount(numberString(value.Number), value.Currency))
+		leg = ast.NewPosting(ast.Account(equity), ast.WithAmount(pydecimal.Fixed(value.Number), value.Currency))
 		qctx.summarized[leg] = &positionValue{Units: value}
 		postings = append(postings, leg)
 	}
@@ -332,11 +330,4 @@ func sortedAccounts(accounts map[string]*inventoryValue) []string {
 	return names
 }
 
-// conversionCurrency is beancount's default conversion_currency option, the
-// imaginary currency pricing conversion entries at zero.
 const conversionCurrency = "NOTHING"
-
-// numberString renders a decimal preserving its scale.
-func numberString(d decimal.Decimal) string {
-	return d.StringFixed(max(-d.Exponent(), 0))
-}

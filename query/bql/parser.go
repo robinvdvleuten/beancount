@@ -11,56 +11,41 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// queryFilename is the filename used in positions for parsed query strings.
-const queryFilename = "<query>"
-
 // Parse parses a BQL statement from the given query string.
 func Parse(query string) (Statement, error) {
-	return ParseBytes([]byte(query))
-}
-
-// ParseBytes parses a BQL statement from the given query source.
-func ParseBytes(source []byte) (Statement, error) {
-	p := newParser(source)
+	source := []byte(query)
+	p := &parser{source: source, lex: &lexer{source: source}}
+	p.next()
 	stmt, err := p.parseStatement()
 	if err != nil {
 		return nil, err
 	}
-	if p.cur.Type == SEMICOLON {
-		p.next()
-	}
-	if p.cur.Type != EOF {
-		return nil, p.errorf(p.cur, "unexpected %s", p.describe(p.cur))
+	p.accept(SEMICOLON)
+	if p.cur.typ != EOF {
+		return nil, syntaxError(p.cur.start)
 	}
 	return stmt, nil
 }
 
-// Parser is a recursive-descent parser for BQL statements.
 type parser struct {
 	source []byte
-	lexer  *Lexer
-	cur    Token
+	lex    *lexer
+	cur    token
 	// prevEnd is the end offset of the last consumed token, where the
 	// node being built ends.
 	prevEnd int
 }
 
-func newParser(source []byte) *parser {
-	p := &parser{source: source, lexer: NewLexer(source)}
-	p.next()
-	return p
-}
-
 func (p *parser) next() {
-	p.prevEnd = p.cur.End
-	p.cur = p.lexer.Next()
+	p.prevEnd = p.cur.end
+	p.cur = p.lex.next()
 }
 
-// expect consumes the current token if it has the given type, or fails with a
-// positioned error naming what was expected.
-func (p *parser) expect(t TokenType, context string) (Token, error) {
-	if p.cur.Type != t {
-		return Token{}, p.errorf(p.cur, "expected %s in %s, found %s", t, context, p.describe(p.cur))
+// expect consumes the current token if it has the given type, or fails
+// there.
+func (p *parser) expect(t TokenType) (token, error) {
+	if p.cur.typ != t {
+		return token{}, syntaxError(p.cur.start)
 	}
 	tok := p.cur
 	p.next()
@@ -69,15 +54,11 @@ func (p *parser) expect(t TokenType, context string) (Token, error) {
 
 // accept consumes the current token if it has the given type.
 func (p *parser) accept(t TokenType) bool {
-	if p.cur.Type == t {
+	if p.cur.typ == t {
 		p.next()
 		return true
 	}
 	return false
-}
-
-func (p *parser) pos(tok Token) ast.Position {
-	return ast.Position{Filename: queryFilename, Offset: tok.Start, Line: tok.Line, Column: tok.Column}
 }
 
 // node positions a node whose source text runs from start to the end of
@@ -86,51 +67,32 @@ func (p *parser) node(start int) position {
 	return position{start: start, end: p.prevEnd}
 }
 
-func (p *parser) errorf(tok Token, format string, args ...any) *ParseError {
-	return &ParseError{Pos: p.pos(tok), Message: fmt.Sprintf(format, args...)}
+// syntaxError reports that beanquery's parser fails at offset.
+func syntaxError(offset int) *ParseError {
+	return &ParseError{Offset: offset}
 }
 
-// nameErrorf reports tok where a name or an expression was expected.
+// nameError reports tok where a name or an expression was expected.
 // beanquery's parser reads a reserved keyword there as a name before
 // rejecting it, so it fails after the keyword.
-func (p *parser) nameErrorf(tok Token, format string, args ...any) *ParseError {
-	err := p.errorf(tok, format, args...)
-	if _, ok := reservedKeywords[tok.Type]; ok {
-		err.Pos.Offset = tok.End
-		err.Pos.Column += tok.End - tok.Start
+func nameError(tok token) *ParseError {
+	if _, ok := reservedKeywords[tok.typ]; ok {
+		return syntaxError(tok.end)
 	}
-	return err
+	return syntaxError(tok.start)
 }
 
 // isName reports whether tok can be a name: an identifier, or a keyword
 // beanquery does not reserve (AT, OPEN, CLOSE, CLEAR, ON and NULL), which
 // the parser reads as a clause only where one starts, or, for NULL, as a
 // literal where an expression takes one.
-func isName(tok Token) bool {
-	_, unreserved := unreservedKeywords[tok.Type]
-	return tok.Type == IDENT || unreserved
-}
-
-// clauseErrorf reports a clause, starting at the keyword clause, that
-// cannot be finished. beanquery's parser backs out of such a clause and
-// fails at its first keyword.
-func (p *parser) clauseErrorf(clause Token, name string) *ParseError {
-	return p.errorf(clause, "incomplete %s clause, found %s", name, p.describe(p.cur))
-}
-
-func (p *parser) describe(tok Token) string {
-	switch tok.Type {
-	case EOF:
-		return "end of query"
-	case IDENT, STRING, INTEGER, DECIMAL, DATE, TABLE, ILLEGAL:
-		return fmt.Sprintf("%s %q", strings.ToLower(tok.Type.String()), tok.String(p.source))
-	default:
-		return fmt.Sprintf("%q", tok.String(p.source))
-	}
+func isName(tok token) bool {
+	_, unreserved := unreservedKeywords[tok.typ]
+	return tok.typ == IDENT || unreserved
 }
 
 func (p *parser) parseStatement() (Statement, error) {
-	switch p.cur.Type {
+	switch p.cur.typ {
 	case SELECT:
 		return p.parseSelect()
 	case BALANCES:
@@ -140,7 +102,7 @@ func (p *parser) parseStatement() (Statement, error) {
 	case PRINT:
 		return p.parsePrint()
 	default:
-		return nil, p.errorf(p.cur, "expected SELECT, BALANCES, JOURNAL or PRINT, found %s", p.describe(p.cur))
+		return nil, syntaxError(p.cur.start)
 	}
 }
 
@@ -148,7 +110,7 @@ func (p *parser) parseSelect() (*Select, error) {
 	tok := p.cur
 	p.next() // SELECT
 
-	sel := &Select{position: position{start: tok.Start}}
+	sel := &Select{position: position{start: tok.start}}
 	sel.Distinct = p.accept(DISTINCT)
 
 	if p.accept(ASTERISK) {
@@ -166,7 +128,7 @@ func (p *parser) parseSelect() (*Select, error) {
 		}
 	}
 
-	if p.cur.Type == FROM {
+	if p.cur.typ == FROM {
 		from, err := p.parseSelectFrom()
 		if err != nil {
 			return nil, err
@@ -182,11 +144,11 @@ func (p *parser) parseSelect() (*Select, error) {
 		sel.Where = expr
 	}
 
-	if p.cur.Type == GROUP {
+	if p.cur.typ == GROUP {
 		clause := p.cur
 		p.next()
 		if !p.accept(BY) {
-			return nil, p.clauseErrorf(clause, "GROUP BY")
+			return nil, syntaxError(clause.start)
 		}
 		for {
 			item, err := p.parseClauseItem()
@@ -207,11 +169,11 @@ func (p *parser) parseSelect() (*Select, error) {
 		}
 	}
 
-	if p.cur.Type == ORDER {
+	if p.cur.typ == ORDER {
 		clause := p.cur
 		p.next()
 		if !p.accept(BY) {
-			return nil, p.clauseErrorf(clause, "ORDER BY")
+			return nil, syntaxError(clause.start)
 		}
 		for {
 			item, err := p.parseClauseItem()
@@ -229,17 +191,17 @@ func (p *parser) parseSelect() (*Select, error) {
 		}
 	}
 
-	if p.cur.Type == PIVOT {
+	if p.cur.typ == PIVOT {
 		clause := p.cur
 		p.next()
 		if !p.accept(BY) {
-			return nil, p.clauseErrorf(clause, "PIVOT BY")
+			return nil, syntaxError(clause.start)
 		}
 		// Like beanquery's grammar, PIVOT BY takes exactly two items, each
 		// an integer or a column name.
 		for i := range 2 {
 			if i > 0 {
-				if _, err := p.expect(COMMA, "PIVOT BY"); err != nil {
+				if _, err := p.expect(COMMA); err != nil {
 					return nil, err
 				}
 			}
@@ -251,26 +213,26 @@ func (p *parser) parseSelect() (*Select, error) {
 		}
 	}
 
-	if p.cur.Type == LIMIT {
+	if p.cur.typ == LIMIT {
 		clause := p.cur
 		p.next()
 		// Numbers carry no sign, so a negative limit never reaches the
 		// executor: LIMIT -1 is a syntax error, as in beanquery.
 		tok := p.cur
-		if tok.Type == DECIMAL && isDigit(p.source[tok.Start]) {
+		if tok.typ == DECIMAL && isDigit(p.source[tok.start]) {
 			// The integer rule takes the digits before the dot, and the
 			// statement fails at the dot: LIMIT 1.5 is a syntax error there.
-			return nil, p.dotErrorf(tok, "expected an integer LIMIT, found %s", p.describe(tok))
+			return nil, dotError(p.source, tok)
 		}
-		if tok.Type != INTEGER {
-			return nil, p.clauseErrorf(clause, "LIMIT")
+		if tok.typ != INTEGER {
+			return nil, syntaxError(clause.start)
 		}
 		p.next()
 		// Like beanquery's parser, LIMIT takes any integer; one beyond
 		// int64 fails the statement when it runs.
-		limit, ok := new(big.Int).SetString(tok.String(p.source), 10)
+		limit, ok := new(big.Int).SetString(tok.text(p.source), 10)
 		if !ok {
-			return nil, p.errorf(tok, "invalid LIMIT value %q", tok.String(p.source))
+			return nil, syntaxError(tok.start)
 		}
 		sel.Limit = limit
 	}
@@ -299,10 +261,10 @@ func (p *parser) parseTarget() (Target, error) {
 		}
 		tok := p.cur
 		if !isName(tok) {
-			return Target{}, p.nameErrorf(tok, "expected target alias, found %s", p.describe(tok))
+			return Target{}, nameError(tok)
 		}
 		p.next()
-		target.As = strings.ToLower(tok.String(p.source))
+		target.As = strings.ToLower(tok.text(p.source))
 	}
 	return target, nil
 }
@@ -315,19 +277,21 @@ func (p *parser) parseSelectFrom() (*From, error) {
 	p.next() // FROM
 
 	table := p.cur
+	var name string
 	switch {
-	case table.Type == TABLE:
+	case table.typ == TABLE:
 		p.next()
-		name := table.String(p.source)[1:]
-		return &From{position: p.node(tok.Start), Table: &Table{position: p.node(table.Start), Name: name}}, nil
-	case p.atQuotedIdent() && p.quotedIdentEnd()-table.Start > 2:
-		name, err := p.quotedIdent()
-		if err != nil {
-			return nil, err
+		name = table.text(p.source)[1:]
+	case p.atQuotedIdent():
+		// An empty quoted name is the string "", a FROM filter.
+		var err error
+		if name, err = p.quotedIdent(); err != nil {
+			return p.parseFromFilter(tok)
 		}
-		return &From{position: p.node(tok.Start), Table: &Table{position: p.node(table.Start), Name: name}}, nil
+	default:
+		return p.parseFromFilter(tok)
 	}
-	return p.parseFromFilter(tok)
+	return &From{position: p.node(tok.start), Table: &Table{position: p.node(table.start), Name: name}}, nil
 }
 
 // parseFrom parses a FROM clause that holds a FROM filter.
@@ -341,8 +305,8 @@ func (p *parser) parseFrom() (*From, error) {
 // optional entry filter expression followed by optional OPEN ON, CLOSE
 // [ON], and CLEAR transforms, in that order (matching the official
 // grammar).
-func (p *parser) parseFromFilter(tok Token) (*From, error) {
-	from := &From{position: position{start: tok.Start}}
+func (p *parser) parseFromFilter(tok token) (*From, error) {
+	from := &From{position: position{start: tok.start}}
 
 	if p.startsExpr() {
 		expr, err := p.parseExpr()
@@ -352,16 +316,16 @@ func (p *parser) parseFromFilter(tok Token) (*From, error) {
 		from.Expr = expr
 	}
 
-	if p.cur.Type == OPEN {
+	if p.cur.typ == OPEN {
 		clause := p.cur
 		p.next()
-		if !p.accept(ON) || p.cur.Type != DATE {
+		if !p.accept(ON) || p.cur.typ != DATE {
 			// With no expression before it, beanquery has committed to
 			// the OPEN transform (a cut) and fails at what follows OPEN.
 			if from.Expr == nil {
-				return nil, p.errorf(p.cur, "expected ON and a date after OPEN, found %s", p.describe(p.cur))
+				return nil, syntaxError(p.cur.start)
 			}
-			return nil, p.clauseErrorf(clause, "OPEN ON")
+			return nil, syntaxError(clause.start)
 		}
 		date, err := p.parseDate()
 		if err != nil {
@@ -370,14 +334,14 @@ func (p *parser) parseFromFilter(tok Token) (*From, error) {
 		from.OpenOn = date
 	}
 
-	if p.cur.Type == CLOSE {
+	if p.cur.typ == CLOSE {
 		p.next()
 		from.Close = true
-		if p.cur.Type == ON {
+		if p.cur.typ == ON {
 			clause := p.cur
 			p.next()
-			if p.cur.Type != DATE {
-				return nil, p.clauseErrorf(clause, "CLOSE ON")
+			if p.cur.typ != DATE {
+				return nil, syntaxError(clause.start)
 			}
 			date, err := p.parseDate()
 			if err != nil {
@@ -387,13 +351,13 @@ func (p *parser) parseFromFilter(tok Token) (*From, error) {
 		}
 	}
 
-	if p.cur.Type == CLEAR {
+	if p.cur.typ == CLEAR {
 		p.next()
 		from.Clear = true
 	}
 
 	if from.Expr == nil && from.OpenOn == nil && !from.Close && !from.Clear {
-		return nil, p.nameErrorf(p.cur, "expected expression, OPEN, CLOSE or CLEAR after FROM, found %s", p.describe(p.cur))
+		return nil, nameError(p.cur)
 	}
 
 	from.end = p.prevEnd
@@ -404,14 +368,14 @@ func (p *parser) parseBalances() (*Balances, error) {
 	tok := p.cur
 	p.next() // BALANCES
 
-	stmt := &Balances{position: position{start: tok.Start}}
+	stmt := &Balances{position: position{start: tok.start}}
 	summary, err := p.parseAtSummary()
 	if err != nil {
 		return nil, err
 	}
 	stmt.Summary = summary
 
-	if p.cur.Type == FROM {
+	if p.cur.typ == FROM {
 		from, err := p.parseFrom()
 		if err != nil {
 			return nil, err
@@ -435,9 +399,9 @@ func (p *parser) parseJournal() (*Journal, error) {
 	tok := p.cur
 	p.next() // JOURNAL
 
-	stmt := &Journal{position: position{start: tok.Start}}
-	if p.cur.Type == STRING {
-		stmt.Account = stripQuotes(p.cur.String(p.source))
+	stmt := &Journal{position: position{start: tok.start}}
+	if p.cur.typ == STRING {
+		stmt.Account = stripQuotes(p.cur.text(p.source))
 		p.next()
 	}
 
@@ -447,7 +411,7 @@ func (p *parser) parseJournal() (*Journal, error) {
 	}
 	stmt.Summary = summary
 
-	if p.cur.Type == FROM {
+	if p.cur.typ == FROM {
 		from, err := p.parseFrom()
 		if err != nil {
 			return nil, err
@@ -462,8 +426,8 @@ func (p *parser) parsePrint() (*Print, error) {
 	tok := p.cur
 	p.next() // PRINT
 
-	stmt := &Print{position: position{start: tok.Start}}
-	if p.cur.Type == FROM {
+	stmt := &Print{position: position{start: tok.start}}
+	if p.cur.typ == FROM {
 		from, err := p.parseFrom()
 		if err != nil {
 			return nil, err
@@ -480,10 +444,10 @@ func (p *parser) parseAtSummary() (string, error) {
 	}
 	tok := p.cur
 	if !isName(tok) {
-		return "", p.errorf(tok, "expected IDENT in AT, found %s", p.describe(tok))
+		return "", syntaxError(tok.start)
 	}
 	p.next()
-	return tok.String(p.source), nil
+	return tok.text(p.source), nil
 }
 
 func (p *parser) parseExprList() ([]Expr, error) {
@@ -504,27 +468,21 @@ func (p *parser) parseExprList() ([]Expr, error) {
 // parsePivotItem parses a PIVOT BY item: a column index or a name.
 func (p *parser) parsePivotItem() (Expr, error) {
 	tok := p.cur
-	switch tok.Type {
-	case INTEGER:
-		return p.parseClauseItem()
-	case DECIMAL:
-		if isDigit(p.source[tok.Start]) {
-			return p.parseClauseItem() // fails at the dot
-		}
-	case IDENT, AT, OPEN, CLOSE, CLEAR, ON, NULL:
+	switch {
+	case tok.typ == INTEGER, tok.typ == DECIMAL && isDigit(p.source[tok.start]):
+		return p.parseClauseItem() // a decimal fails at the dot
+	case isName(tok):
 		p.next()
-		return &Ident{position: p.node(tok.Start), Name: strings.ToLower(tok.String(p.source))}, nil
-	case STRING:
+		return &Ident{position: p.node(tok.start), Name: strings.ToLower(tok.text(p.source))}, nil
+	case p.atQuotedIdent():
 		// beanquery's identifier rule takes a double-quoted name too.
-		if p.atQuotedIdent() {
-			name, err := p.quotedIdent()
-			if err != nil {
-				return nil, err
-			}
-			return &Ident{position: p.node(tok.Start), Name: name}, nil
+		name, err := p.quotedIdent()
+		if err != nil {
+			return nil, err
 		}
+		return &Ident{position: p.node(tok.start), Name: name}, nil
 	}
-	return nil, p.nameErrorf(tok, "expected a PIVOT BY column, found %s", p.describe(tok))
+	return nil, nameError(tok)
 }
 
 // parseClauseItem parses a GROUP BY or ORDER BY item. Like beanquery's
@@ -534,27 +492,25 @@ func (p *parser) parsePivotItem() (Expr, error) {
 func (p *parser) parseClauseItem() (Expr, error) {
 	tok := p.cur
 	switch {
-	case tok.Type == INTEGER:
+	case tok.typ == INTEGER:
 		p.next()
-		value, err := strconv.ParseInt(tok.String(p.source), 10, 64)
+		value, err := strconv.ParseInt(tok.text(p.source), 10, 64)
 		if err != nil {
-			return nil, p.errorf(tok, "invalid integer %q", tok.String(p.source))
+			return nil, syntaxError(tok.start)
 		}
-		return &ColumnIndex{position: p.node(tok.Start), Value: value}, nil
-	case tok.Type == DECIMAL && isDigit(p.source[tok.Start]):
+		return &ColumnIndex{position: p.node(tok.start), Value: value}, nil
+	case tok.typ == DECIMAL && isDigit(p.source[tok.start]):
 		// The integer rule takes the digits before the dot, and the item
 		// fails at the dot: GROUP BY 1.0 is a syntax error.
-		return nil, p.dotErrorf(tok, "expected an integer column index, found %s", p.describe(tok))
+		return nil, dotError(p.source, tok)
 	}
 	return p.parseExpr()
 }
 
-// dotErrorf reports the decimal tok, which starts with digits, at its dot,
+// dotError reports the decimal tok, which starts with digits, at its dot,
 // where beanquery's integer rule leaves off.
-func (p *parser) dotErrorf(tok Token, format string, args ...any) *ParseError {
-	digits := strings.IndexByte(tok.String(p.source), '.')
-	dot := Token{Type: DECIMAL, Start: tok.Start + digits, End: tok.End, Line: tok.Line, Column: tok.Column + digits}
-	return p.errorf(dot, format, args...)
+func dotError(source []byte, tok token) *ParseError {
+	return syntaxError(tok.start + strings.IndexByte(tok.text(source), '.'))
 }
 
 // Expression precedence, low to high: OR, AND, NOT, comparison, additive,
@@ -565,12 +521,12 @@ func (p *parser) parseExpr() (Expr, error) {
 }
 
 func (p *parser) parseOr() (Expr, error) {
-	start := p.cur.Start
+	start := p.cur.start
 	left, err := p.parseAnd()
 	if err != nil {
 		return nil, err
 	}
-	for p.cur.Type == OR {
+	for p.cur.typ == OR {
 		p.next()
 		right, err := p.parseAnd()
 		if err != nil {
@@ -582,12 +538,12 @@ func (p *parser) parseOr() (Expr, error) {
 }
 
 func (p *parser) parseAnd() (Expr, error) {
-	start := p.cur.Start
+	start := p.cur.start
 	left, err := p.parseNot()
 	if err != nil {
 		return nil, err
 	}
-	for p.cur.Type == AND {
+	for p.cur.typ == AND {
 		p.next()
 		right, err := p.parseNot()
 		if err != nil {
@@ -599,14 +555,14 @@ func (p *parser) parseAnd() (Expr, error) {
 }
 
 func (p *parser) parseNot() (Expr, error) {
-	if p.cur.Type == NOT {
+	if p.cur.typ == NOT {
 		tok := p.cur
 		p.next()
 		x, err := p.parseNot()
 		if err != nil {
 			return nil, err
 		}
-		return &Unary{position: p.node(tok.Start), Op: NOT, X: x}, nil
+		return &Unary{position: p.node(tok.start), Op: NOT, X: x}, nil
 	}
 	return p.parseComparison()
 }
@@ -615,27 +571,27 @@ func (p *parser) parseNot() (Expr, error) {
 // operator between two additive expressions. Like beanquery, BETWEEN is
 // not a reserved word, so it is a name everywhere else.
 func (p *parser) parseComparison() (Expr, error) {
-	start := p.cur.Start
+	start := p.cur.start
 	left, err := p.parseAdditive()
 	if err != nil {
 		return nil, err
 	}
-	op := p.cur.Type
+	op := p.cur.typ
 	if op == NOT {
 		// Only IN may follow a NOT here; beanquery fails after the NOT.
 		p.next()
-		if p.cur.Type != IN {
-			return nil, p.errorf(p.cur, "expected IN after NOT, found %s", p.describe(p.cur))
+		if p.cur.typ != IN {
+			return nil, syntaxError(p.cur.start)
 		}
 		op = NOTIN
 	}
-	if p.cur.Type == IDENT && strings.EqualFold(p.cur.String(p.source), "between") {
+	if p.cur.typ == IDENT && strings.EqualFold(p.cur.text(p.source), "between") {
 		p.next()
 		lower, err := p.parseAdditive()
 		if err != nil {
 			return nil, err
 		}
-		if _, err := p.expect(AND, "BETWEEN"); err != nil {
+		if _, err := p.expect(AND); err != nil {
 			return nil, err
 		}
 		upper, err := p.parseAdditive()
@@ -655,7 +611,7 @@ func (p *parser) parseComparison() (Expr, error) {
 	case IS:
 		p.next()
 		negated := p.accept(NOT)
-		if _, err := p.expect(NULL, "IS NULL"); err != nil {
+		if _, err := p.expect(NULL); err != nil {
 			return nil, err
 		}
 		return &IsNull{position: p.node(start), X: left, Not: negated}, nil
@@ -664,37 +620,37 @@ func (p *parser) parseComparison() (Expr, error) {
 }
 
 func (p *parser) parseAdditive() (Expr, error) {
-	start := p.cur.Start
+	start := p.cur.start
 	left, err := p.parseMultiplicative()
 	if err != nil {
 		return nil, err
 	}
-	for p.cur.Type == PLUS || p.cur.Type == MINUS {
+	for p.cur.typ == PLUS || p.cur.typ == MINUS {
 		tok := p.cur
 		p.next()
 		right, err := p.parseMultiplicative()
 		if err != nil {
 			return nil, err
 		}
-		left = &Binary{position: p.node(start), Op: tok.Type, L: left, R: right}
+		left = &Binary{position: p.node(start), Op: tok.typ, L: left, R: right}
 	}
 	return left, nil
 }
 
 func (p *parser) parseMultiplicative() (Expr, error) {
-	start := p.cur.Start
+	start := p.cur.start
 	left, err := p.parseUnary()
 	if err != nil {
 		return nil, err
 	}
-	for p.cur.Type == ASTERISK || p.cur.Type == SLASH || p.cur.Type == PERCENT {
+	for p.cur.typ == ASTERISK || p.cur.typ == SLASH || p.cur.typ == PERCENT {
 		tok := p.cur
 		p.next()
 		right, err := p.parseUnary()
 		if err != nil {
 			return nil, err
 		}
-		left = &Binary{position: p.node(start), Op: tok.Type, L: left, R: right}
+		left = &Binary{position: p.node(start), Op: tok.typ, L: left, R: right}
 	}
 	return left, nil
 }
@@ -704,7 +660,7 @@ func (p *parser) parseMultiplicative() (Expr, error) {
 // atom (no parenthesized expression) and leaves no node of its own.
 // Numbers carry no sign, so number -1 is a subtraction.
 func (p *parser) parseUnary() (Expr, error) {
-	switch p.cur.Type {
+	switch p.cur.typ {
 	case MINUS:
 		tok := p.cur
 		p.next()
@@ -712,18 +668,18 @@ func (p *parser) parseUnary() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &Unary{position: p.node(tok.Start), Op: MINUS, X: x}, nil
+		return &Unary{position: p.node(tok.start), Op: MINUS, X: x}, nil
 	case PLUS:
 		p.next()
-		if p.cur.Type == LPAREN && !p.listAhead() {
+		if p.cur.typ == LPAREN && !p.listAhead() {
 			// A unary plus takes an atom, of which only a list constant
 			// starts with (, so beanquery fails where the list does:
 			// after a first literal it expects a comma behind.
 			p.next()
-			if _, ok := literalTypes[p.cur.Type]; ok {
+			if _, ok := literalTypes[p.cur.typ]; ok {
 				p.next()
 			}
-			return nil, p.errorf(p.cur, "expected an atom after unary plus, found %s", p.describe(p.cur))
+			return nil, syntaxError(p.cur.start)
 		}
 		// Nor does it take attribute or subscript access.
 		return p.parseAtom()
@@ -735,58 +691,56 @@ func (p *parser) parseUnary() (Expr, error) {
 // constant: beanquery's list rule looks ahead for a literal and a comma
 // after it, and a parenthesized expression is read otherwise.
 func (p *parser) listAhead() bool {
-	lexer := *p.lexer
-	if _, ok := literalTypes[lexer.Next().Type]; !ok {
+	ahead := *p.lex
+	if _, ok := literalTypes[ahead.next().typ]; !ok {
 		return false
 	}
-	return lexer.Next().Type == COMMA
+	return ahead.next().typ == COMMA
 }
 
 // quotedCallAhead reports whether the current token starts a quoted
-// identifier followed by the ( of a function call: the double-quoted
-// strings that run on without a gap, holding more than "".
+// identifier followed by the ( of a function call.
 func (p *parser) quotedCallAhead() bool {
 	if !p.atQuotedIdent() {
 		return false
 	}
-	lexer := *p.lexer
-	start, end := p.cur.Start, p.cur.End
-	tok := lexer.Next()
-	for tok.Type == STRING && tok.Start == end && p.source[tok.Start] == '"' {
-		end = tok.End
-		tok = lexer.Next()
-	}
-	return tok.Type == LPAREN && end-start > 2
+	end, after := p.quotedIdentAhead()
+	return after.typ == LPAREN && end-p.cur.start > 2
 }
 
-// quotedIdentEnd returns where the quoted identifier at the current token
-// ends: past every double-quoted string that starts where the last one
-// ends (quotedIdent).
-func (p *parser) quotedIdentEnd() int {
-	lexer := *p.lexer
-	end := p.cur.End
-	for tok := lexer.Next(); tok.Type == STRING && tok.Start == end && p.source[tok.Start] == '"'; tok = lexer.Next() {
-		end = tok.End
+// quotedIdentAhead looks past the quoted identifier at the current token,
+// beanquery's "((?:[^"]|"")+)": the lexer scans "a""b" as the adjacent
+// strings "a" and "b", so the identifier runs on over every double-quoted
+// string that starts where the last one ends. It returns where the
+// identifier ends, and the token after it. One of two bytes, "", is empty,
+// which beanquery's rule does not match.
+func (p *parser) quotedIdentAhead() (end int, after token) {
+	ahead := *p.lex
+	end = p.cur.end
+	after = ahead.next()
+	for after.typ == STRING && after.start == end && p.source[after.start] == '"' {
+		end = after.end
+		after = ahead.next()
 	}
-	return end
+	return end, after
 }
 
 // callAhead reports whether the token after the current one is the ( of
 // a function call.
 func (p *parser) callAhead() bool {
-	lexer := *p.lexer
-	return lexer.Next().Type == LPAREN
+	ahead := *p.lex
+	return ahead.next().typ == LPAREN
 }
 
 // parseList parses a list constant, its ( the current token: literals and
 // empty slots separated by commas, of which beanquery keeps the literals
 // but a NULL after the first.
 func (p *parser) parseList() (Expr, error) {
-	start := p.cur.Start
+	start := p.cur.start
 	p.next() // (
 	list := &List{}
 	for {
-		if _, ok := literalTypes[p.cur.Type]; ok {
+		if _, ok := literalTypes[p.cur.typ]; ok {
 			item, err := p.parseLiteral()
 			if err != nil {
 				return nil, err
@@ -799,7 +753,7 @@ func (p *parser) parseList() (Expr, error) {
 			break
 		}
 	}
-	if _, err := p.expect(RPAREN, "list"); err != nil {
+	if _, err := p.expect(RPAREN); err != nil {
 		return nil, err
 	}
 	list.position = p.node(start)
@@ -815,31 +769,31 @@ var literalTypes = map[TokenType]struct{}{
 // an atom followed by any attribute (.name) and subscript (['key'])
 // accesses, which a parenthesized expression does not take.
 func (p *parser) parsePrimary() (Expr, error) {
-	if p.cur.Type == LPAREN && !p.listAhead() {
+	if p.cur.typ == LPAREN && !p.listAhead() {
 		p.next()
 		expr, err := p.parseExpr()
 		if err != nil {
 			return nil, err
 		}
-		if _, err := p.expect(RPAREN, "parenthesized expression"); err != nil {
+		if _, err := p.expect(RPAREN); err != nil {
 			return nil, err
 		}
 		return expr, nil
 	}
 
-	start := p.cur.Start
+	start := p.cur.start
 	x, err := p.parseAtom()
 	if err != nil {
 		return nil, err
 	}
 	for {
 		switch tok := p.cur; {
-		case tok.Type == DOT:
+		case tok.typ == DOT:
 			p.next()
 			name := p.cur
 			switch {
 			case isName(name):
-				x = &Attribute{X: x, Name: strings.ToLower(name.String(p.source))}
+				x = &Attribute{X: x, Name: strings.ToLower(name.text(p.source))}
 				p.next()
 			case p.atQuotedIdent():
 				quoted, err := p.quotedIdent()
@@ -848,24 +802,23 @@ func (p *parser) parsePrimary() (Expr, error) {
 				}
 				x = &Attribute{X: x, Name: quoted}
 			default:
-				return nil, p.nameErrorf(name, "expected an attribute name, found %s", p.describe(name))
+				return nil, nameError(name)
 			}
 			x.(*Attribute).position = p.node(start)
-		case tok.Type == DECIMAL && p.source[tok.Start] == '.':
+		case tok.typ == DECIMAL && p.source[tok.start] == '.':
 			// The dot of .5 starts an attribute, whose name cannot
 			// start with a digit.
-			digits := Token{Type: DECIMAL, Start: tok.Start + 1, End: tok.End, Line: tok.Line, Column: tok.Column + 1}
-			return nil, p.errorf(digits, "expected an attribute name, found %s", p.describe(tok))
-		case tok.Type == LBRACKET:
+			return nil, syntaxError(tok.start + 1)
+		case tok.typ == LBRACKET:
 			p.next()
-			key, err := p.expect(STRING, "subscript")
+			key, err := p.expect(STRING)
 			if err != nil {
 				return nil, err
 			}
-			if _, err := p.expect(RBRACKET, "subscript"); err != nil {
+			if _, err := p.expect(RBRACKET); err != nil {
 				return nil, err
 			}
-			x = &Subscript{position: p.node(start), X: x, Key: stripQuotes(key.String(p.source))}
+			x = &Subscript{position: p.node(start), X: x, Key: stripQuotes(key.text(p.source))}
 		default:
 			return x, nil
 		}
@@ -883,28 +836,26 @@ func (p *parser) parseAtom() (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return p.parseCall(tok.Start, name)
+		return p.parseCall(tok.start, name)
 	}
-	if _, ok := literalTypes[tok.Type]; ok && (tok.Type != NULL || !p.callAhead()) {
+	if _, ok := literalTypes[tok.typ]; ok && (tok.typ != NULL || !p.callAhead()) {
 		return p.parseLiteral()
 	}
-	switch tok.Type {
-	case LPAREN:
-		if p.listAhead() {
-			return p.parseList()
-		}
+	switch {
+	case tok.typ == LPAREN && p.listAhead():
+		return p.parseList()
 
-	case IDENT, AT, OPEN, CLOSE, CLEAR, ON, NULL:
+	case isName(tok):
 		p.next()
 		// Identifiers are case-insensitive: bean-query lower-cases them.
-		name := strings.ToLower(tok.String(p.source))
-		if p.cur.Type != LPAREN {
-			return &Ident{position: p.node(tok.Start), Name: name}, nil
+		name := strings.ToLower(tok.text(p.source))
+		if p.cur.typ != LPAREN {
+			return &Ident{position: p.node(tok.start), Name: name}, nil
 		}
-		return p.parseCall(tok.Start, name)
+		return p.parseCall(tok.start, name)
 	}
 
-	return nil, p.nameErrorf(tok, "expected expression, found %s", p.describe(tok))
+	return nil, nameError(tok)
 }
 
 // parseCall parses a function call's arguments, its ( the current token,
@@ -912,25 +863,25 @@ func (p *parser) parseAtom() (Expr, error) {
 func (p *parser) parseCall(start int, name string) (Expr, error) {
 	p.next() // (
 	call := &Call{Func: name}
-	if p.cur.Type == ASTERISK {
+	if p.cur.typ == ASTERISK {
 		// Like beanquery's grammar, any function takes * as its only
 		// argument; the compiler decides which accept it.
 		star := p.cur
 		p.next()
-		if p.cur.Type != RPAREN {
+		if p.cur.typ != RPAREN {
 			// beanquery backs out of the * alternative to the start
 			// of the *.
-			return nil, p.errorf(star, "expected ) after *, found %s", p.describe(p.cur))
+			return nil, syntaxError(star.start)
 		}
-		call.Args = []Expr{&Asterisk{position: p.node(star.Start)}}
-	} else if p.cur.Type != RPAREN {
+		call.Args = []Expr{&Asterisk{position: p.node(star.start)}}
+	} else if p.cur.typ != RPAREN {
 		args, err := p.parseExprList()
 		if err != nil {
 			return nil, err
 		}
 		call.Args = args
 	}
-	if _, err := p.expect(RPAREN, "function call"); err != nil {
+	if _, err := p.expect(RPAREN); err != nil {
 		return nil, err
 	}
 	call.position = p.node(start)
@@ -941,54 +892,54 @@ func (p *parser) parseCall(start int, name string) (Expr, error) {
 // literalTypes.
 func (p *parser) parseLiteral() (Expr, error) {
 	tok := p.cur
-	switch tok.Type {
+	switch tok.typ {
 	case STRING:
 		p.next()
-		return &Str{position: p.node(tok.Start), Value: stripQuotes(tok.String(p.source)), DoubleQuoted: p.source[tok.Start] == '"'}, nil
+		return &Str{position: p.node(tok.start), Value: stripQuotes(tok.text(p.source)), DoubleQuoted: p.source[tok.start] == '"'}, nil
 
 	case INTEGER:
 		p.next()
-		value, err := strconv.ParseInt(tok.String(p.source), 10, 64)
+		value, err := strconv.ParseInt(tok.text(p.source), 10, 64)
 		if err != nil {
-			return nil, p.errorf(tok, "invalid integer %q", tok.String(p.source))
+			return nil, syntaxError(tok.start)
 		}
-		return &Int{position: p.node(tok.Start), Value: value}, nil
+		return &Int{position: p.node(tok.start), Value: value}, nil
 
 	case DECIMAL:
 		p.next()
-		value, err := decimal.NewFromString(tok.String(p.source))
+		value, err := decimal.NewFromString(tok.text(p.source))
 		if err != nil {
-			return nil, p.errorf(tok, "invalid decimal %q", tok.String(p.source))
+			return nil, syntaxError(tok.start)
 		}
-		return &Dec{position: p.node(tok.Start), Value: value}, nil
+		return &Dec{position: p.node(tok.start), Value: value}, nil
 
 	case DATE:
 		date, err := p.parseDate()
 		if err != nil {
 			return nil, err
 		}
-		return &DateLit{position: p.node(tok.Start), Value: date}, nil
+		return &DateLit{position: p.node(tok.start), Value: date}, nil
 
 	case TRUE, FALSE:
 		p.next()
-		return &Bool{position: p.node(tok.Start), Value: tok.Type == TRUE}, nil
+		return &Bool{position: p.node(tok.start), Value: tok.typ == TRUE}, nil
 
 	case NULL:
 		p.next()
-		return &Null{position: p.node(tok.Start)}, nil
+		return &Null{position: p.node(tok.start)}, nil
 	}
-	return nil, p.errorf(tok, "expected a literal, found %s", p.describe(tok))
+	return nil, syntaxError(tok.start)
 }
 
 // parseDate parses a DATE token into an ast.Date. Like beanquery's parser,
 // which builds it with Python's datetime.date, it fails with a ValueError
 // in Python's words on a date that does not exist.
 func (p *parser) parseDate() (*ast.Date, error) {
-	tok, err := p.expect(DATE, "date")
+	tok, err := p.expect(DATE)
 	if err != nil {
 		return nil, err
 	}
-	text := tok.String(p.source)
+	text := tok.text(p.source)
 	year, _ := strconv.Atoi(text[0:4])
 	month, _ := strconv.Atoi(text[5:7])
 	day, _ := strconv.Atoi(text[8:10])
@@ -1012,8 +963,11 @@ func (p *parser) parseDate() (*ast.Date, error) {
 // that starts with OPEN, CLOSE or CLEAR has none, while AT and ON are
 // names there.
 func (p *parser) startsExpr() bool {
-	switch p.cur.Type {
-	case LPAREN, STRING, INTEGER, DECIMAL, DATE, TRUE, FALSE, NULL, IDENT, AT, ON, NOT, MINUS, PLUS:
+	if _, literal := literalTypes[p.cur.typ]; literal {
+		return true
+	}
+	switch p.cur.typ {
+	case LPAREN, IDENT, AT, ON, NOT, MINUS, PLUS:
 		return true
 	}
 	return false
@@ -1023,26 +977,22 @@ func (p *parser) startsExpr() bool {
 // identifier: a double-quoted string where beanquery's identifier rule
 // applies.
 func (p *parser) atQuotedIdent() bool {
-	return p.cur.Type == STRING && p.source[p.cur.Start] == '"'
+	return p.cur.typ == STRING && p.source[p.cur.start] == '"'
 }
 
-// quotedIdent consumes beanquery's quoted identifier, "((?:[^"]|"")+)",
-// and returns its name, kept as written but for each doubled quote, which
-// stands for one. The lexer scans "a""b" as the adjacent strings "a" and
-// "b", so the identifier runs on over every double-quoted string that
-// starts where the last one ends. An empty one ("") is a syntax error.
+// quotedIdent consumes the quoted identifier at the current token
+// (quotedIdentAhead) and returns its name, kept as written but for each
+// doubled quote, which stands for one. An empty one ("") is a syntax error.
 func (p *parser) quotedIdent() (string, error) {
-	tok := p.cur
-	end := tok.End
-	p.next()
-	for p.cur.Type == STRING && p.cur.Start == end && p.source[p.cur.Start] == '"' {
-		end = p.cur.End
+	start := p.cur.start
+	end, _ := p.quotedIdentAhead()
+	if end-start == 2 {
+		return "", syntaxError(start)
+	}
+	for p.cur.start < end {
 		p.next()
 	}
-	if end-tok.Start == 2 {
-		return "", p.errorf(tok, "expected a quoted identifier, found %s", p.describe(tok))
-	}
-	return strings.ReplaceAll(string(p.source[tok.Start+1:end-1]), `""`, `"`), nil
+	return strings.ReplaceAll(string(p.source[start+1:end-1]), `""`, `"`), nil
 }
 
 func stripQuotes(s string) string {

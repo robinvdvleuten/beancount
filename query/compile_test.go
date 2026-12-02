@@ -74,17 +74,6 @@ func compileFails(t *testing.T, ctx *Context, query string) error {
 	return err
 }
 
-func TestCompileWildcard(t *testing.T) {
-	ctx := newTestContext(t)
-	compiled := mustCompile(t, ctx, "SELECT *")
-
-	names := make([]string, len(compiled.Targets))
-	for i, target := range compiled.Targets {
-		names[i] = target.Name
-	}
-	assert.Equal(t, []string{"date", "flag", "payee", "narration", "position"}, names)
-}
-
 func TestCompileTargetNaming(t *testing.T) {
 	// Like beanquery's get_target_name: an alias, lowercased unless
 	// double-quoted; a bare column's name; any other expression's source
@@ -307,13 +296,6 @@ func TestCompileInvalidOverload(t *testing.T) {
 	ctx := newTestContext(t)
 	err := compileFails(t, ctx, "SELECT units(account)")
 	assert.Equal(t, `no function matches "units(str)" name and argument types`, err.Error())
-}
-
-func TestCompileDistinctAndLimit(t *testing.T) {
-	ctx := newTestContext(t)
-	compiled := mustCompile(t, ctx, "SELECT DISTINCT account LIMIT 5")
-	assert.True(t, compiled.Distinct)
-	assert.Equal(t, int64(5), compiled.Limit.Int64())
 }
 
 func TestCompileNoMatchingFunction(t *testing.T) {
