@@ -9,8 +9,8 @@ import (
 
 func mustDate(t *testing.T, s string) *ast.Date {
 	t.Helper()
-	date := &ast.Date{}
-	assert.NoError(t, date.Capture([]string{s}))
+	date, err := ast.NewDate(s)
+	assert.NoError(t, err)
 	return date
 }
 
@@ -46,12 +46,12 @@ func TestStrptime(t *testing.T) {
 		{"10%", "%d%%", "1900-01-10"},
 		{"100%", "%d%%", ""},
 	} {
-		date, ok := tryStrptime(tt.s, tt.format)
+		date, err := readDate(tt.s, tt.format)
 		if tt.want == "" {
-			assert.False(t, ok, tt.s)
+			assert.Error(t, err, tt.s)
 			continue
 		}
-		assert.True(t, ok, tt.s)
+		assert.NoError(t, err, tt.s)
 		assert.Equal(t, tt.want, date.String(), tt.s)
 	}
 }

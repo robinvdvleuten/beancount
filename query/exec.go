@@ -2,7 +2,9 @@ package query
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/robinvdvleuten/beancount/ast"
@@ -20,7 +22,6 @@ type table struct {
 	Display *ledger.DisplayContext
 }
 
-// tableColumn describes one output column for the renderers.
 type tableColumn struct {
 	Name string
 	Type dtype
@@ -41,7 +42,7 @@ func execute(ctx context.Context, qctx *Context, compiled *compiledSelect) (*tab
 		groups = newGrouper(compiled)
 		visit = groups.add
 	}
-	last, err := scanRows(ctx, qctx, compiled, visit)
+	last, err := scanRows(ctx, qctx, compiled.Table, compiled.From, compiled.Where, visit)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +53,7 @@ func execute(ctx context.Context, qctx *Context, compiled *compiledSelect) (*tab
 	output = orderRows(output, compiled)
 	output = projectVisible(output, compiled)
 	if compiled.Distinct {
-		output = distinctRows(output)
+		output = distinctRows(output, compiled)
 	}
 	if compiled.Limit != nil {
 		// beanquery hands LIMIT to itertools.islice, which takes no stop
@@ -78,14 +79,14 @@ func execute(ctx context.Context, qctx *Context, compiled *compiledSelect) (*tab
 }
 
 // scanRows applies the FROM transforms to the directive stream, reads the
-// rows of the query's Table from it, and visits each row that Where (FROM's
-// expression and WHERE) keeps. It returns last, the last row of the table:
-// after FROM's transforms but before Where. It is nil for an empty table.
-func scanRows(ctx context.Context, qctx *Context, compiled *compiledSelect, visit func(*evalRow)) (last *evalRow, err error) {
-	qctx, entries := compiled.From.transformed(qctx)
-	err = compiled.Table.rows(ctx, qctx, entries, func(row *evalRow) {
+// rows of table from it, and visits each row that where (FROM's expression
+// and WHERE) keeps. It returns last, the last row of the table: after
+// FROM's transforms but before where. It is nil for an empty table.
+func scanRows(ctx context.Context, qctx *Context, table *environment, from *compiledFrom, where cexpr, visit func(*evalRow)) (last *evalRow, err error) {
+	qctx, entries := from.transformed(qctx)
+	err = table.rows(ctx, qctx, entries, func(row *evalRow) {
 		last = row
-		if compiled.Where != nil && !truthy(compiled.Where.eval(row)) {
+		if where != nil && !truthy(where.eval(row)) {
 			return
 		}
 		visit(row)
@@ -119,7 +120,6 @@ func postingRows(ctx context.Context, qctx *Context, entries []ast.Directive, vi
 	return nil
 }
 
-// entryRows visits the entries table's rows, one per directive.
 func entryRows(ctx context.Context, qctx *Context, entries []ast.Directive, visit func(*evalRow)) error {
 	for i, entry := range entries {
 		if err := checkCancelled(ctx, i); err != nil {
@@ -130,7 +130,6 @@ func entryRows(ctx context.Context, qctx *Context, entries []ast.Directive, visi
 	return nil
 }
 
-// emptyRows visits the Empty table's one row.
 func emptyRows(_ context.Context, qctx *Context, _ []ast.Directive, visit func(*evalRow)) error {
 	visit(&evalRow{Ctx: qctx})
 	return nil
@@ -183,12 +182,11 @@ func newGrouper(compiled *compiledSelect) *grouper {
 // updates its group's aggregates.
 func (gr *grouper) add(row *evalRow) {
 	compiled := gr.compiled
-	var key strings.Builder
-	for _, idx := range gr.keyOrder {
-		key.WriteString(valueString(compiled.Targets[idx].expr.eval(row)))
-		key.WriteByte('\x00')
+	key := make([]any, len(gr.keyOrder))
+	for i, idx := range gr.keyOrder {
+		key[i] = compiled.Targets[idx].expr.eval(row)
 	}
-	k := key.String()
+	k := rowKey(key, nil)
 
 	g, ok := gr.groups[k]
 	if !ok {
@@ -300,21 +298,101 @@ func projectVisible(output [][]any, compiled *compiledSelect) [][]any {
 	return projected
 }
 
-// distinctRows removes duplicate rows, keeping first occurrences.
-func distinctRows(output [][]any) [][]any {
+// distinctRows removes duplicate rows, keeping first occurrences, like
+// beanquery's Unique: rows are duplicates when their values are equal in
+// Python and hash alike, and it hashes a column of a type outside its
+// hashable.FUNDAMENTAL by the value's pickle. So values equal but spelled
+// apart, 10 USD and 10.00 USD, or TRUE and 1 in an untyped column, are
+// duplicates in a number column and distinct in any column pickled.
+func distinctRows(output [][]any, compiled *compiledSelect) [][]any {
+	var pickled []bool
+	for _, target := range compiled.Targets {
+		if !target.Hidden {
+			pickled = append(pickled, !hashesByValue[target.Type])
+		}
+	}
 	seen := make(map[string]bool, len(output))
 	result := output[:0]
 	for _, row := range output {
-		var key strings.Builder
-		for _, v := range row {
-			key.WriteString(valueString(v))
-			key.WriteByte('\x00')
-		}
-		k := key.String()
-		if !seen[k] {
+		if k := rowKey(row, pickled); !seen[k] {
 			seen[k] = true
 			result = append(result, row)
 		}
 	}
 	return result
+}
+
+// hashesByValue are the column types beanquery's Unique hashes by value:
+// its hashable.FUNDAMENTAL, and the sets and dicts it hashes by their
+// elements.
+var hashesByValue = map[dtype]bool{
+	tBool: true, tInt: true, tDecimal: true, tString: true,
+	tSet: true, tAccountSet: true, tFrozenset: true, tDict: true,
+}
+
+// rowKey is a key that two rows of values share exactly when Python holds
+// them equal, as the tuples beanquery groups rows by: NULL is equal to
+// NULL alone, a number to an equal number of any type, a boolean being 1
+// or 0, and an amount, a position or a cost to one of equal numbers. Any
+// other value is equal to one of its type that prints alike, as an open
+// and a close are grouped (KNOWN_GAPS.md). A value whose column is pickled
+// only shares its key with one of its type that Python's repr() spells
+// alike.
+func rowKey(values []any, pickled []bool) string {
+	var key strings.Builder
+	for i, v := range values {
+		if pickled != nil && pickled[i] && v != nil {
+			fmt.Fprintf(&key, "%T", v)
+			writeKeyString(&key, reprValue(v))
+			continue
+		}
+		writeKey(&key, v)
+	}
+	return key.String()
+}
+
+// writeKey writes rowKey's key of one value, compared by value.
+func writeKey(key *strings.Builder, v any) {
+	if number, ok := asNumber(v); ok {
+		key.WriteByte('n')
+		writeKeyString(key, number.Rat().String())
+		return
+	}
+	switch val := v.(type) {
+	case nil:
+		key.WriteByte('N')
+	case string:
+		key.WriteByte('s')
+		writeKeyString(key, val)
+	case *amountValue:
+		key.WriteByte('a')
+		writeKey(key, val.Number)
+		writeKeyString(key, val.Currency)
+	case *positionValue:
+		key.WriteByte('p')
+		writeKey(key, &val.Units)
+		// A nil *costValue in an any is not NULL.
+		if val.Cost == nil {
+			writeKey(key, nil)
+		} else {
+			writeKey(key, val.Cost)
+		}
+	case *costValue:
+		key.WriteByte('c')
+		writeKey(key, val.Number)
+		writeKeyString(key, val.Currency)
+		writeKeyString(key, val.Date.String())
+		writeKeyString(key, val.Label)
+	default:
+		fmt.Fprintf(key, "%T", v)
+		writeKeyString(key, valueString(v))
+	}
+}
+
+// writeKeyString writes s behind its length, so that no two sequences of
+// strings write the same key.
+func writeKeyString(key *strings.Builder, s string) {
+	key.WriteString(strconv.Itoa(len(s)))
+	key.WriteByte(':')
+	key.WriteString(s)
 }

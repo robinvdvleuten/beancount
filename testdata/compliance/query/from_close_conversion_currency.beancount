@@ -1,0 +1,10 @@
+option "conversion_currency" "XCONV"
+2020-01-01 open Assets:Cash
+2020-01-01 open Assets:Euro
+2020-01-01 open Income:Job
+2020-02-01 * "pay"
+  Assets:Cash  100 USD
+  Income:Job  -100 USD
+2020-03-01 * "fx"
+  Assets:Cash  -50 USD
+  Assets:Euro   40 EUR @ 1.25 USD

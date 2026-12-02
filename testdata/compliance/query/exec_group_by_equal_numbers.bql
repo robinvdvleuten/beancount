@@ -1,0 +1,1 @@
+SELECT entry_meta('flag') AS f, count(*) AS c GROUP BY 1

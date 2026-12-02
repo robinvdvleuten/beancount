@@ -1,0 +1,22 @@
+2023-01-01 open Assets:Cash
+2023-01-01 open Expenses:Food
+
+2023-01-02 * "Lunch"
+  flag: TRUE
+  Expenses:Food  10 USD
+  Assets:Cash   -10 USD
+
+2023-01-03 * "" "Empty payee"
+  flag: 1
+  Expenses:Food  10.00 USD
+  Assets:Cash   -10.00 USD
+
+2023-01-04 * "Shop" "Groceries"
+  flag: 1.0
+  Expenses:Food  10.0 USD
+  Assets:Cash   -10.0 USD
+
+2023-01-05 * "Shop" "More"
+  flag: "1"
+  Expenses:Food  3 USD
+  Assets:Cash   -3 USD

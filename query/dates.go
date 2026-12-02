@@ -1,10 +1,12 @@
 package query
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/robinvdvleuten/beancount/ast"
@@ -72,7 +74,6 @@ func (i *intervalValue) addTo(d *ast.Date) *ast.Date {
 	return addDays(&ast.Date{Time: moved}, i.Days)
 }
 
-// daysIn is the number of days in a month.
 func daysIn(year int, month time.Month) int {
 	return time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
 }
@@ -211,21 +212,23 @@ func datePart(field string, d *ast.Date) any {
 
 // strptimeDirectives are the regular expressions Python's _strptime gives
 // the directives a date takes its fields from, and the ones it reads and
-// drops.
+// drops. Its \d is a decimal digit of any script, \p{Nd} here, while a
+// digit it spells out in a class, [1-9], is an ASCII one: 2020-01-1２ is a
+// date and 2020-01-0２ is not.
 var strptimeDirectives = map[byte]string{
-	'd': `(?P<d>3[01]|[12]\d|0[1-9]|[1-9]| [1-9])`,
+	'd': `(?P<d>3[01]|[12]\p{Nd}|0[1-9]|[1-9]| [1-9])`,
 	'm': `(?P<m>1[0-2]|0[1-9]|[1-9])`,
-	'Y': `(?P<Y>\d\d\d\d)`,
-	'y': `(?P<y>\d\d)`,
-	'j': `(?P<j>36[0-6]|3[0-5]\d|[12]\d\d|0[1-9]\d|00[1-9]|[1-9]\d|0[1-9]|[1-9])`,
+	'Y': `(?P<Y>\p{Nd}\p{Nd}\p{Nd}\p{Nd})`,
+	'y': `(?P<y>\p{Nd}\p{Nd})`,
+	'j': `(?P<j>36[0-6]|3[0-5]\p{Nd}|[12]\p{Nd}\p{Nd}|0[1-9]\p{Nd}|00[1-9]|[1-9]\p{Nd}|0[1-9]|[1-9])`,
 	'b': `(?P<b>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)`,
 	'B': `(?P<B>january|february|march|april|may|june|july|august|september|october|november|december)`,
 	'a': `(?:mon|tue|wed|thu|fri|sat|sun)`,
 	'A': `(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)`,
-	'H': `(?:2[0-3]|[0-1]\d|\d)`,
+	'H': `(?:2[0-3]|[0-1]\p{Nd}|\p{Nd})`,
 	'I': `(?:1[0-2]|0[1-9]|[1-9])`,
-	'M': `(?:[0-5]\d|\d)`,
-	'S': `(?:6[0-1]|[0-5]\d|\d)`,
+	'M': `(?:[0-5]\p{Nd}|\p{Nd})`,
+	'S': `(?:6[0-1]|[0-5]\p{Nd}|\p{Nd})`,
 	'f': `(?:[0-9]{1,6})`,
 	'p': `(?:am|pm)`,
 	'%': `%`,
@@ -233,13 +236,18 @@ var strptimeDirectives = map[byte]string{
 
 var monthNames = []string{"january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"}
 
-// strptime is Python's datetime.strptime(s, format).date() for the
-// directives a date needs: %d, %m, %Y, %y, %j, %b and %B, and %a, %A, %H,
-// %I, %M, %S, %f and %p, which it reads and drops. Like Python, it matches
-// case-insensitively, white space in the format matches any white space,
-// and the whole string must match. A string that does not match, or names
-// no valid date, fails the statement with Python's message.
-func strptime(s, format string) *ast.Date {
+// strptimePatterns holds the regular expression of each format read so
+// far, by format: date() reads the string of every row with one.
+var strptimePatterns sync.Map
+
+// strptimePattern is the regular expression Python's _strptime reads
+// format with: case-insensitive, white space in the format matching any
+// white space. A format it cannot read fails the statement with Python's
+// message.
+func strptimePattern(format string) *regexp.Regexp {
+	if re, ok := strptimePatterns.Load(format); ok {
+		return re.(*regexp.Regexp)
+	}
 	var pattern strings.Builder
 	pattern.WriteString(`(?i)^`)
 	for i := 0; i < len(format); i++ {
@@ -267,12 +275,33 @@ func strptime(s, format string) *ast.Date {
 	if err != nil {
 		fail("%s", err)
 	}
+	strptimePatterns.Store(format, re)
+	return re
+}
+
+// strptime is beanquery's parse_date() with a format: readDate, failing
+// the statement with Python's message for a string it cannot read.
+func strptime(s, format string) *ast.Date {
+	date, err := readDate(s, format)
+	if err != nil {
+		fail("%s", err)
+	}
+	return date
+}
+
+// readDate is Python's datetime.strptime(s, format).date() for the
+// directives a date needs: %d, %m, %Y, %y, %j, %b and %B, and %a, %A, %H,
+// %I, %M, %S, %f and %p, which it reads and drops. Like Python, the whole
+// string must match. A string that does not match, or names no valid date,
+// is an error with Python's message.
+func readDate(s, format string) (*ast.Date, error) {
+	re := strptimePattern(format)
 	loc := re.FindStringSubmatchIndex(s)
 	if loc == nil {
-		fail("time data %s does not match format %s", pyrepr.String(s), pyrepr.String(format))
+		return nil, fmt.Errorf("time data %s does not match format %s", pyrepr.String(s), pyrepr.String(format))
 	}
 	if loc[1] != len(s) {
-		fail("unconverted data remains: %s", s[loc[1]:])
+		return nil, fmt.Errorf("unconverted data remains: %s", s[loc[1]:])
 	}
 	fields := map[string]string{}
 	for i, name := range re.SubexpNames() {
@@ -285,7 +314,7 @@ func strptime(s, format string) *ast.Date {
 		if !ok {
 			return 0, false
 		}
-		n, _ := strconv.Atoi(strings.TrimSpace(value))
+		n, _ := strconv.Atoi(strings.TrimSpace(asciiDigits(value)))
 		return n, true
 	}
 	year, month, day := 1900, 1, 1
@@ -314,16 +343,16 @@ func strptime(s, format string) *ast.Date {
 		day = d
 	}
 	if year < 1 {
-		fail("year %d is out of range", year)
+		return nil, fmt.Errorf("year %d is out of range", year)
 	}
 	// Like Python, a day of the year decides the date alone.
 	if j, ok := number("j"); ok {
-		return &ast.Date{Time: time.Date(year, time.January, j, 0, 0, 0, 0, time.UTC)}
+		return &ast.Date{Time: time.Date(year, time.January, j, 0, 0, 0, 0, time.UTC)}, nil
 	}
 	if day > daysIn(year, time.Month(month)) {
-		fail("day is out of range for month")
+		return nil, errors.New("day is out of range for month")
 	}
-	return &ast.Date{Time: time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)}
+	return &ast.Date{Time: time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.UTC)}, nil
 }
 
 // parseDateFormats are the layouts parseDate reads without a format: the
@@ -344,7 +373,7 @@ var parseDateFormats = []string{
 // message.
 func parseDate(s string) *ast.Date {
 	for _, format := range parseDateFormats {
-		if date, ok := tryStrptime(strings.TrimSpace(s), format); ok {
+		if date, err := readDate(strings.TrimSpace(s), format); err == nil {
 			return date
 		}
 	}
@@ -352,16 +381,8 @@ func parseDate(s string) *ast.Date {
 	return nil
 }
 
-// tryStrptime is strptime, reporting a string it cannot read instead of
-// failing.
-func tryStrptime(s, format string) (date *ast.Date, ok bool) {
-	defer func() {
-		if r := recover(); r != nil {
-			if _, failed := r.(evalError); !failed {
-				panic(r)
-			}
-			date, ok = nil, false
-		}
-	}()
-	return strptime(s, format), true
+// today is the current date, Python's datetime.date.today().
+func today() *ast.Date {
+	now := time.Now()
+	return &ast.Date{Time: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)}
 }

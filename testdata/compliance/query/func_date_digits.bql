@@ -1,0 +1,1 @@
+SELECT date('2020-01-0２') AS d, date('2020-01-1２') AS e, parse_date('２０２０-01-02', '%Y-%m-%d') AS p FROM #

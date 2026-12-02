@@ -211,7 +211,7 @@ func conversionTransaction(qctx *Context, entries []ast.Directive, date *ast.Dat
 		return nil
 	}
 
-	price := ast.NewAmount("0", conversionCurrency)
+	price := ast.NewAmount("0", qctx.Ledger.Config().ConversionCurrency)
 	var postings []*ast.Posting
 	for _, p := range costs.Positions() {
 		units := amountValue{Number: p.Units.Number.Neg(), Currency: p.Units.Currency}
@@ -329,5 +329,3 @@ func sortedAccounts(accounts map[string]*inventoryValue) []string {
 	sort.Strings(names)
 	return names
 }
-
-const conversionCurrency = "NOTHING"

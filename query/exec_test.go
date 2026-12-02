@@ -408,3 +408,26 @@ func TestConvertPositionThroughItsCostCurrency(t *testing.T) {
 	units := result.Rows[0][1].(*amountValue)
 	assert.Equal(t, "2 GOOG", units.Number.String()+" "+units.Currency)
 }
+
+// TestRowKey pins which values GROUP BY and DISTINCT hold equal, probed
+// with bean-query: Python's equality, and under DISTINCT, for a column
+// beanquery hashes by pickle, the spelling too.
+func TestRowKey(t *testing.T) {
+	key := func(v ...any) string { return rowKey(v, nil) }
+	pickled := func(v any) string { return rowKey([]any{v}, []bool{true}) }
+	one := decimal.RequireFromString("1.0")
+
+	assert.NotEqual(t, key(nil), key(""))
+	assert.Equal(t, key(true), key(int64(1)))
+	assert.Equal(t, key(one), key(int64(1)))
+	assert.NotEqual(t, key("1"), key(int64(1)))
+	assert.NotEqual(t, key("a", "b"), key("ab", ""))
+	assert.Equal(t,
+		key(&amountValue{Number: one, Currency: "USD"}),
+		key(&amountValue{Number: decimal.NewFromInt(1), Currency: "USD"}))
+
+	assert.NotEqual(t, pickled(true), pickled(int64(1)))
+	assert.NotEqual(t, pickled(one), pickled(decimal.NewFromInt(1)))
+	assert.Equal(t, pickled(one), pickled(decimal.RequireFromString("1.0")))
+	assert.Equal(t, pickled(nil), pickled(nil))
+}

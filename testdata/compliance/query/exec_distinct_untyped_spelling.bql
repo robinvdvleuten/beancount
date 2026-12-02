@@ -1,0 +1,1 @@
+SELECT DISTINCT entry_meta('flag') AS f
