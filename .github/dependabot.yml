@@ -29,6 +29,13 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
+      # Solid's majors move together; upgrade them by hand.
+      - dependency-name: "solid-js"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@solidjs/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "vite-plugin-solid"
+        update-types: ["version-update:semver-major"]
     groups:
       codemirror:
         patterns:
