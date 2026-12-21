@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.18.0](https://github.com/robinvdvleuten/beancount/compare/v0.17.2...v0.18.0) (2026-12-21)
+
+
+### Features
+
+* **cli:** print the extracted text when the import's check fails ([25ca3b3](https://github.com/robinvdvleuten/beancount/commit/25ca3b36bbc6f721cad400bf7dec7f6b54e0a613))
+
+
+### Bug Fixes
+
+* **deps:** bump golang.org/x/net to v0.62.0 for GO-2026-6860 and GO-2026-6866 ([3087ecd](https://github.com/robinvdvleuten/beancount/commit/3087ecd6c602311634e25558fabe900646bf69aa))
+* **deps:** bump golang.org/x/net to v0.65.0 and toolchain to go1.26.12 ([660c509](https://github.com/robinvdvleuten/beancount/commit/660c50979dd49fa392f68be2e493f0c0ad2cdd72))
+* **deps:** bump semver to 6.3.2 in /assets ([eb4a64b](https://github.com/robinvdvleuten/beancount/commit/eb4a64b22f84a41b9a8a5c390a46abd313b20839))
+* **deps:** override css-what to ^8.1.0 in /assets ([3e2fbe1](https://github.com/robinvdvleuten/beancount/commit/3e2fbe1cc0eaa2e233bf7fd9e90a27eda6f95044))
+* **deps:** update seroval to 1.6.12 for GHSA-9wx9-5pv9-3349 and GHSA-f86p-h4j2-7qgj ([08b6e9f](https://github.com/robinvdvleuten/beancount/commit/08b6e9fbd58a0557e5d8b9fe14b6e4a96c5189d2))
+* **query:** key groups and distinct rows as beanquery does ([a292876](https://github.com/robinvdvleuten/beancount/commit/a2928767050b232ecf9172e3d429a35667922194))
+
 ## [0.17.2](https://github.com/robinvdvleuten/beancount/compare/v0.17.1...v0.17.2) (2026-10-09)
 
 
