@@ -100,12 +100,17 @@ func (cmd *ImportCmd) Run(ctx *kong.Context, globals *Globals) error {
 	if err != nil {
 		return err
 	}
-	if checkLedger(ctx.Stderr, checked) > 0 {
+	// The text goes to stdout even when the check fails: like beancount,
+	// a reported directive is still applied, and errors stay on stderr so
+	// the text can be redirected or copied whole.
+	failed := checkLedger(ctx.Stderr, checked) > 0
+	if _, err := ctx.Stdout.Write(text); err != nil {
+		return err
+	}
+	if failed {
 		return ErrCommandFailed
 	}
-
-	_, err = ctx.Stdout.Write(text)
-	return err
+	return nil
 }
 
 // dropDuplicates returns the Extracted directives the ledger does not

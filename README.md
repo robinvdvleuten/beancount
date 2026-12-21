@@ -195,7 +195,7 @@ echo "SELECT payee, narration WHERE 'trip' IN tags" | beancount query ledger.bea
 beancount import --with ./my-importer ledger.beancount statement.csv >> ledger.beancount
 ```
 
-It runs an Importer, a Go program you build with the [`importer` SDK](#write-an-importer), on the statement. It checks the transactions and balance assertions the Importer returns together with the ledger, and prints them formatted only when the check passes. Otherwise stdout stays empty, and each error gives the line in the printed output, under the statement's name:
+It runs an Importer, a Go program you build with the [`importer` SDK](#write-an-importer), on the statement. It checks the transactions and balance assertions the Importer returns together with the ledger, and prints them formatted on stdout. Like `check`, a directive with an error is still printed: the errors go to stderr and the command exits `1`, so the output can still be copied or redirected whole, and with `>>` a failing import is appended for you to fix in the ledger. Each error gives the line in the printed output, under the statement's name:
 
 ```
 statement.csv (extracted):1: Transaction does not balance: (0.5 USD)

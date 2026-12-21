@@ -100,7 +100,7 @@ func TestImportCmd(t *testing.T) {
 		t.Setenv("FIXTURE_MODE", "unbalanced")
 		stdout, stderr, code := runImport(t, importerPath, importLedger, "statement.csv")
 		assert.Equal(t, 1, code)
-		assert.Equal(t, "", stdout)
+		assert.Contains(t, stdout, `2024-01-15 * "Latte"`)
 		assert.Contains(t, stderr, "statement.csv (extracted):1:")
 	})
 
@@ -113,10 +113,17 @@ func TestImportCmd(t *testing.T) {
 		assert.Contains(t, stderr, "parse error")
 	})
 
-	t.Run("LedgerErrorsFailTheImport", func(t *testing.T) {
+	t.Run("LedgerErrorsFailTheImportButPrintTheText", func(t *testing.T) {
 		stdout, stderr, code := runImport(t, importerPath, "2024-01-01 open Assets:Checking\n", "statement.csv")
 		assert.Equal(t, 1, code)
-		assert.Equal(t, "", stdout)
+		assert.Equal(t, `2024-01-15 * "Coffee Shop" "Latte"
+  import-id: "TX-001"
+  Expenses:Food    4.50 USD
+  Assets:Checking
+
+2024-01-16 balance Assets:Checking                                 -4.50 USD
+`, stdout)
+		assert.Contains(t, stderr, "statement.csv (extracted):1: Invalid reference to unknown account")
 		assert.Contains(t, stderr, "Expenses:Food")
 	})
 
@@ -221,7 +228,7 @@ func TestImportCmdDuplicates(t *testing.T) {
 	t.Run("BalanceWithDifferentAmount", func(t *testing.T) {
 		stdout, stderr, code := runImport(t, importerPath, ledger("2024-01-16 balance Assets:Checking -4.00 USD\n"), "statement.csv")
 		assert.Equal(t, 1, code)
-		assert.Equal(t, "", stdout)
+		assert.Contains(t, stdout, balance)
 		assert.NotContains(t, stderr, "Duplicate left out")
 		assert.Contains(t, stderr, "statement.csv (extracted):6: Duplicate balance assertion with different amounts")
 	})
@@ -252,7 +259,10 @@ func TestImportCmdUnknownAccount(t *testing.T) {
 	t.Run("NotOpened", func(t *testing.T) {
 		stdout, stderr, code := runImport(t, importerPath, importLedger, "statement.csv")
 		assert.Equal(t, 1, code)
-		assert.Equal(t, "", stdout)
+		assert.Equal(t, `2024-01-15 * "Latte"
+  Assets:Checking   -4.50 USD
+  Expenses:Unknown
+`, stdout)
 		assert.Contains(t, stderr, "statement.csv (extracted):1: Invalid reference to unknown account 'Expenses:Unknown'")
 	})
 
