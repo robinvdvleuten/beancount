@@ -178,7 +178,7 @@ const Editor: Component = () => {
                 {fileLabel(currentFile())}
                 <ChevronDownIcon class="size-3" />
               </summary>
-              <ul class="menu dropdown-content z-10 w-64 rounded-box bg-base-100 p-2 shadow-lg">
+              <ul class="dropdown-content menu z-10 w-64 rounded-box bg-base-100 p-2 shadow-lg">
                 <For each={allFiles()}>
                   {(filepath) => (
                     <li>
