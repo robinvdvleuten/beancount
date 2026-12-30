@@ -22,7 +22,7 @@
     "daisyui": "^5.8.3",
     "heroicons": "^2.2.0",
     "lezer-beancount": "^1.1.1",
-    "match-sorter": "^8.3.3",
+    "match-sorter": "^8.4.1",
     "solid-js": "^1.9.21"
   },
   "devDependencies": {
